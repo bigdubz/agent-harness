@@ -1,0 +1,73 @@
+import json
+import subprocess
+import sys
+import re
+import html as html_lib
+import urllib.request
+from ddgs import DDGS
+from urllib.parse import urlparse
+
+SEARCH_SCRIPT = "/home/dubman/models/tools/do_search.py"
+
+
+def run_search_file(query: str) -> str:
+    proc = subprocess.run(
+        [sys.executable, SEARCH_SCRIPT, query],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.stdout.strip() or "[]"
+
+
+def strip_html_noise(raw: str) -> str:
+    cleaned = re.sub(r"(?is)<(script|style|svg|noscript)[^>]*>.*?</\1>", " ", raw)
+    cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"\n\s*\n+", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _fallback_urllib(url: str, raw_html: bool) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) LocalAgent/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        page = resp.read().decode("utf-8", errors="replace")
+    return page if raw_html else strip_html_noise(page)
+
+
+def fetch_source(url: str, max_chars: int = 15000, raw_html: bool = False) -> str:
+    clean = (url or "").strip()
+    parsed = urlparse(clean)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return json.dumps({
+            "error": "Invalid URL. Provide a full http:// or https:// URL."
+        })
+
+    if raw_html:
+        try:
+            return _fallback_urllib(clean, raw_html=True)[:max_chars]
+        except Exception as exc:
+            return json.dumps({"error": f"Failed to fetch raw HTML for {clean}: {exc}"})
+
+    try:
+        extracted = DDGS().extract(clean)
+        if isinstance(extracted, list) and extracted:
+            content = extracted[0].get("content", "")
+        elif isinstance(extracted, dict):
+            content = extracted.get("content", "")
+        else:
+            content = ""
+
+        if content and content.strip():
+            return content.strip()[:max_chars]
+    except Exception:
+        pass
+
+    try:
+        return _fallback_urllib(clean, raw_html=False)[:max_chars]
+    except Exception as exc:
+        return json.dumps({"error": f"Failed to extract or fetch {clean}: {exc}"})
