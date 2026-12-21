@@ -73,7 +73,7 @@ TOOLS = [
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["append", "replace", "delete"],
+                        "enum": ["append", "replace", "delete", "rename"],
                         "description": "Mutation operation to perform on the memory section."
                     },
                     "section": {
@@ -89,7 +89,7 @@ TOOLS = [
                     },
                     "content": {
                         "type": "string",
-                        "description": "Markdown content to append or replace with. Required when action is 'append' or 'replace'."
+                        "description": "Markdown content to append or replace with. Required when action is 'append' or 'replace'. For action='rename', the new section name."
                     },
                     "create_section": {
                         "type": "boolean",

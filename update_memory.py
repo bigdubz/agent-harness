@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-ActionType = Literal["append", "replace", "delete"]
+ActionType = Literal["append", "replace", "delete", "rename"]
 
 
 class MemoryError(Exception):
@@ -165,6 +165,34 @@ def _add_to_toc(sections: list[SectionBlock], sec_name: str) -> None:
     toc_sec.body_lines = [line]
 
 
+def _rename_in_toc(sections: list[SectionBlock], old_name: str, new_name: str) -> None:
+    """Replace old_name with new_name in the '## toc' list, preserving position."""
+    toc_sec = next((s for s in sections if s.name.casefold() == "toc"), None)
+    if toc_sec is None:
+        return
+
+    old_key = old_name.casefold()
+    toc_text = "\n".join(toc_sec.body_lines).strip()
+    if not toc_text:
+        return
+
+    has_dash_prefix = toc_text.startswith("- ")
+    raw_items_str = toc_text[2:].strip() if has_dash_prefix else toc_text
+    items = [item.strip() for item in raw_items_str.split(",") if item.strip()]
+
+    renamed = False
+    for i, item in enumerate(items):
+        if item.casefold() == old_key:
+            items[i] = new_name
+            renamed = True
+            break
+    if not renamed:
+        return
+
+    joined = ", ".join(items)
+    toc_sec.body_lines = [f"- {joined}" if has_dash_prefix else joined]
+
+
 def _delete_from_toc(sections: list[SectionBlock], sec_name: str) -> None:
     """Remove sec_name from the '## toc' comma-separated list if present."""
     toc_sec = next((s for s in sections if s.name.casefold() == "toc"), None)
@@ -211,12 +239,15 @@ def update_memory(
                  section body if 'target' is None.
       - delete:  Delete 'target' inside 'section', or delete the whole section if 'target'
                  is None and delete_section=True.
+      - rename:  Rename 'section' to the name given in 'content'. 'target' is ignored.
+                 The '## toc' entry is updated in place (position preserved). Fails if
+                 the section does not exist or the new name is already taken.
     """
     path = Path("memory.md")
     sec_name = normalize_section_name(section)
     sec_key = sec_name.casefold()
 
-    if action not in ("append", "replace", "delete"):
+    if action not in ("append", "replace", "delete", "rename"):
         raise MemoryError(f"Unsupported action: {action!r}")
 
     existing_text = path.read_text(encoding="utf-8") if path.exists() else ""
@@ -227,12 +258,12 @@ def update_memory(
         None,
     )
 
-    if action in ("append", "replace"):
+    if action in ("append", "replace", "rename"):
         if content is None or not content.strip():
             raise MemoryError(f"'content' is required for action={action!r}.")
 
     if sec_index is None:
-        if action == "delete":
+        if action in ("delete", "rename"):
             raise MemoryError(f"Section {sec_name!r} does not exist.")
         if not create_section:
             raise MemoryError(
@@ -255,6 +286,32 @@ def update_memory(
         )
 
     sec = sections[sec_index]
+
+    if action == "rename":
+        old_name = sec.name
+        new_name = normalize_section_name(content)  # type: ignore[arg-type]
+        if new_name.casefold() == old_name.casefold():
+            raise MemoryError(
+                f"Section {old_name!r} is already named {new_name!r}."
+            )
+        if any(
+            s.name.casefold() == new_name.casefold()
+            for s in sections
+            if s is not sec
+        ):
+            raise MemoryError(f"Section {new_name!r} already exists.")
+        sec.name = new_name
+        sec.heading_line = f"## {new_name}"
+        _rename_in_toc(sections, old_name, new_name)
+        _atomic_write_text(path, _render_markdown(preamble, sections), backup=backup)
+        return UpdateResult(
+            ok=True,
+            action="rename",
+            section=new_name,
+            message=f"Renamed section '## {old_name}' to '## {new_name}'.",
+            section_markdown=_format_section(sec),
+        )
+
     body_str = "\n".join(sec.body_lines).strip("\n")
 
     if action == "append":
