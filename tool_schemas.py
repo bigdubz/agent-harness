@@ -185,5 +185,27 @@ TOOLS = [
                 "required": ["action", "path"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ask_user",
+            "description": (
+                "Ask the user a question and wait for their answer. Use this to "
+                "clarify ambiguity or confirm intent mid-task instead of guessing. "
+                "Ask only when actually blocked on the answer, not for every small "
+                "decision."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "The question to ask, phrased clearly and briefly."
+                    }
+                },
+                "required": ["question"]
+            }
+        }
     }
 ]

@@ -9,6 +9,7 @@ import read_memory
 import run_command
 import files
 import web
+import ask_user
 from tool_schemas import TOOLS
 from openai import OpenAI
 
@@ -108,6 +109,9 @@ def handle_tool_call(call) -> str:
             if wd:
                 output += f" (would have run in: {wd})"
         return output
+
+    elif call.function.name == "ask_user":
+        return ask_user.ask_user(args.get("question"))
 
     elif call.function.name == "edit_file":
         return files.edit_file(
