@@ -162,7 +162,9 @@ def stdin_listener(stop_event: threading.Event, result: list):
     while not stop_event.is_set():
         try:
             ready, _, _ = select.select([sys.stdin], [], [], 0.05)
-        except ValueError:
+        except (ValueError, OSError):
+            # OSError on windows: select only accepts sockets there,
+            # so the interrupt feature just stays inactive
             return
         if not ready:
             continue
