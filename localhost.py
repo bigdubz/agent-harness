@@ -1,5 +1,7 @@
 import argparse
 import json
+import os
+import select
 import sys
 import threading
 import urllib.request
@@ -11,7 +13,7 @@ import files
 import web
 import ask_user
 from tool_schemas import TOOLS
-from openai import OpenAI
+from openai import OpenAI, LengthFinishReasonError, BadRequestError
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
 
@@ -147,6 +149,30 @@ def prompt_progress_loop(stop: threading.Event):
         stop.wait(0.2)
 
 
+
+
+
+def stdin_listener(stop_event: threading.Event, result: list):
+    """Capture one stdin line while the model generates.
+    Enter on an empty line = cancel with no message.
+    A non-empty line = cancel, and the line becomes the next user message.
+    Uses raw os.read on fd 0 so it doesn't fight input()'s buffering.
+    """
+    buf = ""
+    while not stop_event.is_set():
+        try:
+            ready, _, _ = select.select([sys.stdin], [], [], 0.05)
+        except ValueError:
+            return
+        if not ready:
+            continue
+        ch = os.read(0, 1)
+        if ch in (b"", b"\n"):
+            result.append(buf)
+            return
+        buf += ch.decode(errors="replace")
+
+
 def serialize_message(msg) -> dict:
     """Convert a message (dict or openai message object) to a JSON-safe dict."""
     if isinstance(msg, dict):
@@ -238,91 +264,174 @@ if __name__ == "__main__":
         else:
             print(f"[no chat named '{chat_name}' found, starting a new one]")
 
-    while True:
-        try:
-            user_input = input("\nYou: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            user_input = "quit"
-        if not user_input or user_input.lower() in {"exit", "quit"}:
-            break
-        messages.append({"role": "user", "content": user_input})
-
+    try:
+        pending_input = None
         while True:
-            timings = None
-
-            with client.chat.completions.stream(
-                model="local",
-                messages=messages,
-                tools=tools,
-                stream_options={"include_usage": True},
-            ) as stream:
-                stop_progress = threading.Event()
-                threading.Thread(target=prompt_progress_loop,
-                                 args=(stop_progress,), daemon=True).start()
-                first = True
-                for event in stream:
-                    if first:
-                        first = False
+            if pending_input is not None:
+                user_input = pending_input
+                pending_input = None
+            else:
+                try:
+                    user_input = input("\nYou: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    user_input = "quit"
+            if not user_input or user_input.lower() in {"exit", "quit"}:
+                break
+            messages.append({"role": "user", "content": user_input})
+    
+            quit_requested = False
+    
+            while True:
+                timings = None
+                interrupt = None
+    
+                try:
+                    with client.chat.completions.stream(
+                        model="local",
+                        messages=messages,
+                        tools=tools,
+                        stream_options={"include_usage": True},
+                    ) as stream:
+                        stop_progress = threading.Event()
+                        threading.Thread(target=prompt_progress_loop,
+                                         args=(stop_progress,), daemon=True).start()
+                        stop_listener = threading.Event()
+                        listener_out: list[str] = []
+                        threading.Thread(target=stdin_listener,
+                                         args=(stop_listener, listener_out), daemon=True).start()
+                        first = True
+                        final = None
+                        try:
+                            for event in stream:
+                                if listener_out and not stop_listener.is_set():
+                                    stop_listener.set()
+                                    print("\r  [interrupt registered]", flush=True)
+                                    final = stream.current_completion_snapshot
+                                    break
+                                if first:
+                                    first = False
+                                    stop_progress.set()
+                                    print("\r\033[K", end="")  # wipe the progress line
+                                if event.type == "chunk":
+                                    chunk = event.chunk
+                                    extra = getattr(chunk, "model_extra", None) or {}
+                                    chunk_timings = getattr(chunk, "timings", None) or extra.get("timings")
+                                    if chunk_timings:
+                                        timings = chunk_timings
+        
+                                    if chunk.choices:
+                                        delta = chunk.choices[0].delta
+        
+                                        reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                                        if reasoning:
+                                            set_phase("thinking", "Thinking")
+                                            print(reasoning, end="", flush=True)
+                                            continue
+        
+                                        if delta.tool_calls:
+                                            set_phase("tool_call", "Calling tool")
+                                            for tc in delta.tool_calls:
+                                                if tc.function and tc.function.arguments:
+                                                    print(tc.function.arguments, end="", flush=True)
+                                            continue
+        
+                                if event.type == "content.delta" and event.delta:
+                                    set_phase("responding", "Response")
+                                    print(event.delta, end="", flush=True)
+                        except KeyboardInterrupt:
+                            print()
+                            quit_requested = True
+                        except LengthFinishReasonError as exc:
+                            # context/token limit hit mid-response; keep what was generated
+                            print()
+                            print("  [length limit reached, using partial response]")
+                            final = exc.completion
+        
                         stop_progress.set()
-                        print("\r\033[K", end="")  # wipe the progress line
-                    if event.type == "chunk":
-                        chunk = event.chunk
-                        extra = getattr(chunk, "model_extra", None) or {}
-                        chunk_timings = getattr(chunk, "timings", None) or extra.get("timings")
-                        if chunk_timings:
-                            timings = chunk_timings
-
-                        if chunk.choices:
-                            delta = chunk.choices[0].delta
-
-                            reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                            if reasoning:
-                                set_phase("thinking", "Thinking")
-                                print(reasoning, end="", flush=True)
-                                continue
-
-                            if delta.tool_calls:
-                                set_phase("tool_call", "Calling tool")
-                                for tc in delta.tool_calls:
-                                    if tc.function and tc.function.arguments:
-                                        print(tc.function.arguments, end="", flush=True)
-                                continue
-
-                    if event.type == "content.delta" and event.delta:
-                        set_phase("responding", "Response")
-                        print(event.delta, end="", flush=True)
-
-                stop_progress.set()
-                final = stream.get_final_completion()
-
-            print()
-            msg = final.choices[0].message
-            messages.append(msg)
-
-            if timings:
-                pp_tps = timings.get("prompt_per_second")
-                tg_tps = timings.get("predicted_per_second")
-                prompt_n = timings.get("prompt_n")
-                cache_n = timings.get("cache_n")
-                pred_n = timings.get("predicted_n")
-
-                pp_str = f"pp: {pp_tps:.1f} t/s ({prompt_n} eval, {cache_n} cached)" if pp_tps is not None else "pp: n/a"
-                tg_str = f"tg: {tg_tps:.1f} t/s ({pred_n} toks)" if tg_tps is not None else "tg: n/a"
-                print(f"\n{pp_str} | {tg_str}")
-
-            if not msg.tool_calls:
+                        stop_listener.set()
+                        if listener_out:
+                            interrupt = listener_out[0]
+                        if final is None:
+                            final = stream.get_final_completion()
+        
+    
+                except BadRequestError as exc:
+                    # prompt itself exceeded the context window;
+                    # drop oldest messages (keeping tool pairs together) and retry
+                    import re as _re
+                    m = _re.search(r"request \((\d+) tokens\) exceeds the available context size \((\d+)", str(exc))
+                    if m is None:
+                        raise
+                    needed, avail = int(m.group(1)), int(m.group(2))
+                    print(f"\n  [context overflow: {needed} > {avail} tokens, dropping oldest messages]")
+                    while needed > avail:
+                        idx = next(i for i, msg in enumerate(messages)
+                                   if msg.get("role", "system") != "system")
+                        # drop the message plus any consecutive tool msgs after it
+                        group = [messages.pop(idx)]
+                        while idx < len(messages) and messages[idx].get("role") == "tool":
+                            group.append(messages.pop(idx))
+                        est = sum(len(json.dumps(serialize_message(msg), ensure_ascii=False)) // 4
+                                  for msg in group)
+                        needed -= est
+                    continue
+                if quit_requested:
+                    break
+    
+                print()
+                msg = final.choices[0].message
+    
+                # a cancelled generation can leave broken tool-call args; drop those
+                broken_args = False
+                for call in msg.tool_calls or []:
+                    try:
+                        json.loads(call.function.arguments or "{}")
+                    except json.JSONDecodeError:
+                        broken_args = True
+                        break
+                keep_msg = bool(msg.content) or (msg.tool_calls and not broken_args)
+                if interrupt is None or keep_msg:
+                    messages.append(msg)
+                # interrupted with nothing generated (e.g. cancelled during prompt
+                # processing) -> drop the empty partial message entirely
+    
+                if timings:
+                    pp_tps = timings.get("prompt_per_second")
+                    tg_tps = timings.get("predicted_per_second")
+                    prompt_n = timings.get("prompt_n")
+                    cache_n = timings.get("cache_n")
+                    pred_n = timings.get("predicted_n")
+    
+                    pp_str = f"pp: {pp_tps:.1f} t/s ({prompt_n} eval, {cache_n} cached)" if pp_tps is not None else "pp: n/a"
+                    tg_str = f"tg: {tg_tps:.1f} t/s ({pred_n} toks)" if tg_tps is not None else "tg: n/a"
+                    print(f"\n{pp_str} | {tg_str}")
+    
+                if interrupt is not None:
+                    if interrupt.strip():
+                        print(f"You: {interrupt.strip()}")
+                        pending_input = interrupt.strip()
+                    else:
+                        messages.append({"role": "user",
+                                         "content": "[interrupted the generation]"})
+                    break
+    
+                if not msg.tool_calls:
+                    break
+    
+                for call in msg.tool_calls:
+                    output = handle_tool_call(call)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": output,
+                    })
+    
+            if quit_requested:
                 break
 
-            for call in msg.tool_calls:
-                output = handle_tool_call(call)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.id,
-                    "content": output,
-                })
-
-    if temporary:
-        print("\n[temporary chat, not saved]")
-    elif chat_name:
-        path = save_chat(chat_name, messages)
-        print(f"\n[saved chat '{chat_name}' to {path}]")
+    finally:
+        if temporary:
+            print("\n[temporary chat, not saved]")
+        elif chat_name:
+            path = save_chat(chat_name, messages)
+            print(f"\n[saved chat '{chat_name}' to {path}]")
