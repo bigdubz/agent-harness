@@ -152,6 +152,17 @@ def prompt_progress_loop(stop: threading.Event):
 
 
 
+def read_multiline() -> str:
+    """Read a multi-line message. Empty line ends input; a truly empty
+    first line returns "" (which the main loop treats as quit).
+    Lines with only spaces are kept, so blank-ish lines can live inside
+    a message."""
+    lines = []
+    while (line := input(" ... " if lines else "\nYou: ")) != "":
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def stdin_listener(stop_event: threading.Event, result: list):
     """Capture one stdin line while the model generates.
     Enter on an empty line = cancel with no message.
@@ -274,7 +285,7 @@ if __name__ == "__main__":
                 pending_input = None
             else:
                 try:
-                    user_input = input("\nYou: ").strip()
+                    user_input = read_multiline().strip()
                 except (EOFError, KeyboardInterrupt):
                     user_input = "quit"
             if not user_input or user_input.lower() in {"exit", "quit"}:
