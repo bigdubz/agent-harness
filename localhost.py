@@ -126,7 +126,7 @@ def handle_tool_call(call) -> str:
 
     return json.dumps({"error": f"Unknown tool: {call.function.name}"})
 
-CHATS_DIR = Path.home() / "models" / "tools" / "chats"
+CHATS_DIR = Path(__file__).resolve().parent / "chats"
 
 
 def prompt_progress_loop(stop: threading.Event):
@@ -188,7 +188,7 @@ def save_chat(name: str, messages: list):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run the local chat loop.")
     parser.add_argument("chat_name", nargs="?", default=None,
-                        help="name of an existing chat in ~/models/tools/chats/ to continue")
+                        help="name of an existing chat in chats/ to continue")
     parser.add_argument("-m", "--memoryless", action="store_true", default=False,
                         help="run without memory tools (temporary-chat style)")
     parser.add_argument("-t", "--temporary", action="store_true", default=False,

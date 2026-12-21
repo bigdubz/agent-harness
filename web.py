@@ -4,10 +4,11 @@ import sys
 import re
 import html as html_lib
 import urllib.request
+from pathlib import Path
 from ddgs import DDGS
 from urllib.parse import urlparse
 
-SEARCH_SCRIPT = "/home/dubman/models/tools/do_search.py"
+SEARCH_SCRIPT = str(Path(__file__).resolve().parent / "do_search.py")
 
 
 def run_search_file(query: str) -> str:
