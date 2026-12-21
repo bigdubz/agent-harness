@@ -243,7 +243,7 @@ def update_memory(
                  The '## toc' entry is updated in place (position preserved). Fails if
                  the section does not exist or the new name is already taken.
     """
-    path = Path("memory.md")
+    path = Path(__file__).resolve().parent / "memory.md"
     sec_name = normalize_section_name(section)
     sec_key = sec_name.casefold()
 

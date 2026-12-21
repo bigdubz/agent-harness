@@ -170,7 +170,7 @@ def read_memory(
     - If section is provided: return that specific '## section_name' block.
     - Otherwise: return the full memory document.
     """
-    path = Path("memory.md")
+    path = Path(__file__).resolve().parent / "memory.md"
     if not path.exists():
         if list_sections:
             return ReadResult(ok=True, mode="toc", content="", truncated=False, sections=[])
