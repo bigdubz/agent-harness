@@ -102,9 +102,9 @@ def handle_tool_call(call) -> str:
             print(f"  [ran a command: {cmd} in {wd} with {timeout}s timeout]")
         else:
             reason = "" if answer in {"n", "no"} else answer
-            output = "[REJECTED by hana] The command was not run."
+            output = "[REJECTED by user] The command was not run."
             if reason:
-                output += f" Her note: {reason}"
+                output += f" User note: {reason}"
             if wd:
                 output += f" (would have run in: {wd})"
         return output
@@ -214,7 +214,7 @@ if __name__ == "__main__":
         tools = TOOLS
         system_content = ("Before your first response, call read_memory with list_sections=true to see the "
                           "table of contents, then read the sections important for the conversation. "
-                          "about_hana and communication_style are mandatory every time. Read other "
+                          "about and communication_style are mandatory every time. Read other "
                           "sections only when the topic calls for it (check toc first, then fetch just "
                           "that section). Call web_search whenever you need up-to-date information. "
                           "Otherwise answer directly.")
