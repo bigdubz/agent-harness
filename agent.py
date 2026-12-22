@@ -1,0 +1,203 @@
+"""Shared agent pieces, reusable by any llama-server consumer.
+
+- handle_tool_call: dispatch one tool call to the tool modules
+- chat persistence: serialize_message / load_chat / save_chat / next_chat_name
+- handle_overflow: context-window trimming (drop oldest, keep tool pairs)
+
+The run_command guard and ask_user read stdin by default. Non-CLI consumers
+(e.g. remote-control) pass their own callbacks instead:
+  confirm(command, reason, working_dir, timeout) -> str   (user's answer)
+  ask(question) -> str                                     (user's answer)
+"""
+
+import json
+import re
+from pathlib import Path
+
+import update_memory as memory
+import read_memory
+import run_command
+import files
+import web
+import ask_user
+from openai import BadRequestError
+
+
+CHATS_DIR = Path(__file__).resolve().parent / "chats"
+
+
+def _stdin_confirm(command, reason, working_dir, timeout) -> str:
+    """Default run_command guard: prompt on stdin, return the answer lowercased."""
+    print(f"\n  [run_command] {command}")
+    if reason:
+        print(f"  reason: {reason}")
+    print(f"  working_dir: {working_dir if working_dir else 'current dir'} | timeout: {timeout}s")
+    try:
+        return input("  Accept? [y/n] (or type anything else to reject): ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()  # keep the shell tidy after ctrl-c
+        return "n"
+
+
+def handle_tool_call(call, confirm=None, ask=None) -> str:
+    """Execute one tool call and return the output string.
+
+    confirm/ask replace the stdin prompts for the run_command guard and
+    ask_user; defaults read stdin, which is right for the CLI.
+    """
+    if confirm is None:
+        confirm = _stdin_confirm
+    if ask is None:
+        ask = ask_user.ask_user
+
+    args = json.loads(call.function.arguments)
+
+    if call.function.name == "web_search":
+        query = args.get("query", "")
+        print(f"  [searching: {query}]")
+        return web.run_search_file(query)
+
+    elif call.function.name == "fetch_source":
+        url = args.get("url", "")
+        max_chars = int(args.get("max_chars", 12000))
+        print(f"  [fetching: {url}]")
+        return web.fetch_source(url, max_chars=max_chars)
+
+    elif call.function.name == "read_memory":
+        print(f"  [reading memory]")
+        try:
+            res = read_memory.read_memory(
+                section=args.get("section"),
+                list_sections=args.get("list_sections", False),
+                max_chars=args.get("max_chars"),
+            )
+            payload: dict[str, object] = {
+                "ok": res.ok,
+                "mode": res.mode,
+                "content": res.content,
+                "truncated": res.truncated,
+            }
+            if res.sections is not None:
+                payload["sections"] = res.sections
+            return json.dumps(payload)
+        except read_memory.MemoryReadError as exc:
+            return json.dumps({"ok": False, "error": str(exc)})
+
+    elif call.function.name == "update_memory":
+        print(f"  [updating memory]")
+        try:
+            res = memory.update_memory(
+                action=args["action"],
+                section=args["section"],
+                target=args.get("target"),
+                content=args.get("content"),
+                create_section=args.get("create_section", True),
+                delete_section=args.get("delete_section", False),
+                backup=True,
+            )
+            return json.dumps({
+                "ok": res.ok,
+                "action": res.action,
+                "section": res.section,
+                "message": res.message,
+                "updated_section": res.section_markdown,
+            })
+        except memory.MemoryError as exc:
+            return json.dumps({"ok": False, "error": str(exc)})
+
+    elif call.function.name == "run_command":
+        cmd = args.get("command")
+        reason = args.get("reason", "")
+        wd = args.get("working_dir", None)
+        timeout = args.get("timeout_seconds", 30)
+
+        answer = confirm(cmd, reason, wd, timeout).strip().lower()
+
+        if answer in {"y", "yes"}:
+            output = run_command.run_command(cmd, wd, timeout)
+            print(f"  [ran a command: {cmd} in {wd} with {timeout}s timeout]")
+        else:
+            note = "" if answer in {"n", "no"} else answer
+            output = "[REJECTED by user] The command was not run."
+            if note:
+                output += f" User note: {note}"
+            if wd:
+                output += f" (would have run in: {wd})"
+        return output
+
+    elif call.function.name == "ask_user":
+        return ask(args.get("question"))
+
+    elif call.function.name == "edit_file":
+        return files.edit_file(
+            args.get("action"),
+            args.get("path"),
+            args.get("content"),
+            args.get("old_text"),
+            args.get("new_text"),
+            args.get("overwrite", False),
+            args.get("replace_all", False),
+        )
+
+    return json.dumps({"error": f"Unknown tool: {call.function.name}"})
+
+
+def serialize_message(msg) -> dict:
+    """Convert a message (dict or openai message object) to a JSON-safe dict."""
+    if isinstance(msg, dict):
+        return msg
+    return msg.model_dump(exclude_none=True)
+
+
+def load_chat(name: str):
+    """Return the saved messages for chat `name`, or None if it doesn't exist."""
+    path = CHATS_DIR / f"{name}.json"
+    if path.exists():
+        saved = json.loads(path.read_text()).get("messages", [])
+        # drop saved system messages; the fresh one is added by the caller
+        return [m for m in saved
+                if not (isinstance(m, dict) and m.get("role") == "system")]
+    return None
+
+
+def next_chat_name() -> str:
+    """Return the next sequential chat name: chat_001, chat_002, ..."""
+    CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (CHATS_DIR / f"chat_{n:03d}.json").exists():
+        n += 1
+    return f"chat_{n:03d}"
+
+
+def save_chat(name: str, messages: list):
+    CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    path = CHATS_DIR / f"{name}.json"
+    payload = {
+        "chat_name": name,
+        "messages": [serialize_message(m) for m in messages],
+    }
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+    return path
+
+
+def handle_overflow(messages: list, exc: BadRequestError):
+    """If exc is a context-overflow BadRequestError, drop oldest messages in
+    place (tool msgs travel with their assistant msg) until under the limit,
+    and return (needed, avail). Returns None if it's a different error.
+    Caller should retry the request after a successful trim."""
+    m = re.search(r"request \((\d+) tokens\) exceeds the available context size \((\d+)",
+                  str(exc))
+    if m is None:
+        return None
+    needed, avail = int(m.group(1)), int(m.group(2))
+    while needed > avail:
+        idx = next(i for i, msg in enumerate(messages)
+                   if msg.get("role", "system") != "system")
+        # drop the message plus any consecutive tool msgs after it
+        group = [messages.pop(idx)]
+        while idx < len(messages) and messages[idx].get("role") == "tool":
+            group.append(messages.pop(idx))
+        est = sum(len(json.dumps(serialize_message(msg), ensure_ascii=False)) // 4
+                  for msg in group)
+        needed -= est
+    return needed, avail
