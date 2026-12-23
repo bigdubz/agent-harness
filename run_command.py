@@ -1,6 +1,277 @@
 import os
 import subprocess
 
+SAFE_COMMANDS = {
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "awk", "ls", "pwd",
+    "echo", "printf", "wc", "diff", "sort", "uniq", "tr", "cut", "which",
+    "basename", "dirname", "date", "find",
+}
+
+_FIND_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
+
+# read-only git subcommands; anything else (add, commit, push, checkout, ...) prompts
+_GIT_SAFE = {"status", "log", "diff", "show", "ls-files", "blame", "grep",
+             "rev-parse", "describe"}
+_GIT_OPTS_TAKE_ARG = {"-C", "-c", "--git-dir", "--work-tree"}
+
+
+def _git_subcommand_safe(segment: str) -> bool:
+    """Check git's subcommand, skipping leading flags like -C <dir>."""
+    words = segment.split()
+    j = 1
+    while j < len(words):
+        w = words[j]
+        if w in _GIT_OPTS_TAKE_ARG:
+            j += 2
+        elif w.startswith("-"):
+            j += 1
+        else:
+            return w in _GIT_SAFE
+    return False
+
+
+def is_safe(command: str) -> bool:
+    """True if every command in `command` is in SAFE_COMMANDS.
+
+    The line is split on |, ||, ;, & and newlines (respecting quotes,
+    heredocs, and $( ) / `substitutions`, which are checked recursively).
+    A segment is safe when its first word is a safe command; `find` prompts
+    when it carries -exec/-ok, and an unknown first word (e.g. $VAR, bash,
+    python) prompts. Writes and redirections don't matter anymore (edit_file
+    writes without prompting, so writes here are fine too).
+    """
+    return _text_safe(command) if command else False
+
+
+def _text_safe(text: str) -> bool:
+    scanned = _scan(text)
+    if scanned is None:  # unbalanced quotes
+        return False
+    segments, bodies = scanned
+    for seg in segments:
+        if seg.strip() and not _segment_safe(seg):
+            return False
+    return all(_text_safe(body) for body in bodies)
+
+
+def _segment_safe(segment: str) -> bool:
+    words = segment.split()
+    first = words[0]
+    if first.startswith("$"):
+        return False
+    name = first.rsplit("/", 1)[-1]
+    if name == "git":
+        return _git_subcommand_safe(segment)
+    if name not in SAFE_COMMANDS:
+        return False
+    if name == "find" and any(w in _FIND_EXEC_FLAGS for w in words[1:]):
+        return False
+    return True
+
+
+def _scan(s: str):
+    """Walk a shell line, return (segments, subst_bodies) or None on
+    unbalanced quotes. segments are split on top-level |, ||, ;, &, and
+    newlines; subst_bodies hold the contents of $( ), ``, <(), >().
+    Heredoc bodies are consumed and ignored (execution there is driven by
+    the command word, which is already checked)."""
+    segments = []
+    bodies = []
+    cur = []
+    i = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        prev = s[i - 1] if i else " "
+        if c == "'":
+            j = s.find("'", i + 1)
+            if j < 0:
+                return None
+            cur.append(s[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            buf = ['"']
+            while j < n and s[j] != '"':
+                if s[j] == "\\":
+                    buf.append(s[j:j + 2])
+                    j += 2
+                    continue
+                if s[j] == "`":
+                    body, j = _take_backtick(s, j)
+                    if body is None:
+                        return None
+                    bodies.append(body)
+                    continue
+                if s[j] == "$" and j + 1 < n and s[j + 1] == "(":
+                    body, j = _take_paren(s, j + 1)
+                    if body is None:
+                        return None
+                    bodies.append(body)
+                    continue
+                buf.append(s[j])
+                j += 1
+            if j >= n:
+                return None
+            buf.append('"')
+            cur.append("".join(buf))
+            i = j + 1
+        elif c == "`":
+            body, j = _take_backtick(s, i)
+            if body is None:
+                return None
+            bodies.append(body)
+            i = j
+        elif c == "$" and i + 1 < n and s[i + 1] == "(":
+            body, j = _take_paren(s, i + 1)
+            if body is None:
+                return None
+            bodies.append(body)
+            i = j
+        elif c == "#" and prev.isspace():
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+        elif c == "<":
+            if i + 1 < n and s[i + 1] == "(":  # process substitution
+                body, j = _take_paren(s, i + 1)
+                if body is None:
+                    return None
+                bodies.append(body)
+                i = j
+            elif s.startswith("<<", i):  # heredoc
+                j = i + 2
+                while j < n and s[j] in " \t-":
+                    j += 1
+                if j < n and s[j] in "\"'":
+                    q = s[j]
+                    k = s.find(q, j + 1)
+                    if k < 0:
+                        return None
+                    delim = s[j + 1:k]
+                    j = k + 1
+                else:
+                    k = j
+                    while k < n and (s[k].isalnum() or s[k] in "_.*%+"):
+                        k += 1
+                    delim = s[j:k]
+                    j = k
+                line_end = s.find("\n", j)
+                if line_end < 0:
+                    i = n
+                else:
+                    i = _take_heredoc_body(s, line_end + 1, delim)
+            else:
+                cur.append(c)
+                i += 1
+        elif c == ">":
+            if s.startswith(">>", i):
+                i += 2
+            elif i + 1 < n and s[i + 1] == "&":  # 2>&1, >&2
+                i += 2
+                while i < n and s[i].isdigit():
+                    i += 1
+            else:
+                i += 1
+        elif c == "&":
+            if s.startswith(">&", i):  # &>file, &>2
+                i += 2
+            elif s.startswith("&&", i):
+                segments.append("".join(cur))
+                cur = []
+                i += 2
+            else:
+                segments.append("".join(cur))
+                cur = []
+                i += 1
+        elif c == "|":
+            if s.startswith("|&", i) or s.startswith("||", i):
+                i += 2
+            else:
+                i += 1
+            segments.append("".join(cur))
+            cur = []
+        elif c == ";":
+            segments.append("".join(cur))
+            cur = []
+            i += 1
+        elif c == "\n":
+            segments.append("".join(cur))
+            cur = []
+            i += 1
+        else:
+            cur.append(c)
+            i += 1
+    segments.append("".join(cur))
+    return segments, bodies
+
+
+def _take_paren(s: str, i: int):
+    """s[i] == '('. Return (inner_body, index_after_closing) or (None, i)."""
+    depth = 0
+    n = len(s)
+    j = i
+    while j < n:
+        c = s[j]
+        if c == "'":
+            k = s.find("'", j + 1)
+            if k < 0:
+                return None, j
+            j = k + 1
+        elif c == '"':
+            j += 1
+            while j < n and s[j] != '"':
+                if s[j] == "\\":
+                    j += 1
+                j += 1
+            if j >= n:
+                return None, j
+            j += 1
+        elif c == "`":
+            k = s.find("`", j + 1)
+            if k < 0:
+                return None, j
+            j = k + 1
+        elif c == "(":
+            depth += 1
+            j += 1
+        elif c == ")":
+            depth -= 1
+            j += 1
+            if depth == 0:
+                return s[i + 1:j - 1], j
+        else:
+            j += 1
+    return None, j
+
+
+def _take_backtick(s: str, i: int):
+    """s[i] == '`'. Return (inner_body, index_after_closing) or (None, i)."""
+    n = len(s)
+    j = i + 1
+    while j < n:
+        if s[j] == "\\":
+            j += 2
+            continue
+        if s[j] == "`":
+            return s[i + 1:j], j + 1
+        j += 1
+    return None, j
+
+
+def _take_heredoc_body(s: str, j: int, delim: str) -> int:
+    """Consume lines from j until a line equals delim; return index after it
+    (or end of string). Whitespace around lines is ignored, so `<<-` and
+    indented delimiters both work."""
+    n = len(s)
+    while j < n:
+        line_end = s.find("\n", j)
+        line = s[j:] if line_end < 0 else s[j:line_end]
+        if line.strip() == delim:
+            return n if line_end < 0 else line_end + 1
+        j = n if line_end < 0 else line_end + 1
+    return n
+
+
 def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30) -> str:
     """Run a shell command on the local machine and return its output."""
     if working_dir is not None:

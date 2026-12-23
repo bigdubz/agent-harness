@@ -111,18 +111,21 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
         wd = args.get("working_dir", None)
         timeout = args.get("timeout_seconds", 30)
 
-        answer = confirm(cmd, reason, wd, timeout).strip().lower()
-
-        if answer in {"y", "yes"}:
+        if run_command.is_safe(cmd):
             output = run_command.run_command(cmd, wd, timeout)
-            print(f"  [ran a command: {cmd} in {wd} with {timeout}s timeout]")
         else:
-            note = "" if answer in {"n", "no"} else answer
-            output = "[REJECTED by user] The command was not run."
-            if note:
-                output += f" User note: {note}"
-            if wd:
-                output += f" (would have run in: {wd})"
+            answer = confirm(cmd, reason, wd, timeout).strip().lower()
+
+            if answer in {"y", "yes"}:
+                output = run_command.run_command(cmd, wd, timeout)
+                print(f"  [ran a command: {cmd} in {wd} with {timeout}s timeout]")
+            else:
+                note = "" if answer in {"n", "no"} else answer
+                output = "[REJECTED by user] The command was not run."
+                if note:
+                    output += f" User note: {note}"
+                if wd:
+                    output += f" (would have run in: {wd})"
         return output
 
     elif call.function.name == "ask_user":

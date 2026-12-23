@@ -113,7 +113,8 @@ if __name__ == "__main__":
         tools = TOOLS
         system_content = ("Before your first response, call read_memory with list_sections=true to see the "
                           "table of contents, then read the sections important for the conversation. "
-                          "about and communication_style are mandatory every time. Read other "
+                          "about, communication_style and memory_rules are mandatory every time. "
+                          "Read other "
                           "sections only when the topic calls for it (check toc first, then fetch just "
                           "that section). Call web_search whenever you need up-to-date information. "
                           "Otherwise answer directly.")
