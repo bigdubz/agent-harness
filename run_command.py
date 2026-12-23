@@ -4,7 +4,7 @@ import subprocess
 SAFE_COMMANDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "awk", "ls", "pwd",
     "echo", "printf", "wc", "diff", "sort", "uniq", "tr", "cut", "which",
-    "basename", "dirname", "date", "find",
+    "basename", "dirname", "date", "find", "cd",
 }
 
 _FIND_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
