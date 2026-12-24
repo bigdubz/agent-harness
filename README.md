@@ -1,1 +1,102 @@
 # ai-toolchain
+
+A local agent runtime: a streaming CLI chat loop that talks to a llama-server
+model (OpenAI-compatible API) and lets it use tools — memory files, the web,
+the shell, file edits, discord, and asking the user questions mid-turn.
+
+No frameworks, no langchain. Just the `openai` SDK + stdlib.
+
+## how it works
+
+- `localhost.py` — the chat runner. Streams responses, shows prompt progress
+  with a spinner, prints context usage, handles multi-line input
+  (empty line sends), and lets you interrupt generation (enter on a line while
+  streaming: empty = cancel silently, text = cancel and send it as the next
+  message). Chats auto-save on exit and resume by name.
+- `agent.py` — the shared core both the CLI and the tools import: tool
+  dispatch (`handle_tool_call`), chat persistence (`load_chat`/`save_chat`/
+  `next_chat_name`), and context-overflow trimming (`handle_overflow`, which
+  drops oldest messages and retries when the prompt exceeds the context size).
+- `tool_schemas.py` — the `TOOLS` list, tool JSON schemas sent to the model.
+- `style.py` — tiny ANSI helpers + an incremental markdown formatter for the
+  stream output.
+
+All paths (chats dir, search script, memory file) anchor on `__file__`, so the
+repo is relocatable.
+
+## tools
+
+| tool | file | what it does |
+|---|---|---|
+| `web_search` | `web.py` | duckduckgo search via `do_search.py` (ddgs) |
+| `fetch_source` | `web.py` | fetch a URL as text (or raw HTML), with urllib fallback |
+| `read_memory` | `read_memory.py` | read the persistent memory file (list sections, read section) |
+| `update_memory` | `update_memory.py` | append / replace / delete / rename sections |
+| `run_command` | `run_command.py` | run shell commands; safe read-only commands auto-run without prompting |
+| `edit_file` | `files.py` | create/replace files; replace returns a unified diff |
+| `send_to` | `send_to.py` | send a discord DM via stateless REST (no bot process) |
+| `ask_user` | `ask_user.py` | ask the user a question mid-turn, keeping the agentic loop alive |
+
+`run_command` has a safe-command guard (`is_safe()`): pipelines of read-only
+commands (`cat`, `grep`, `ls`, read-only git, ...) run silently; anything
+mutating prompts for confirmation. Writes via `sed -i`/redirection count as
+safe, since `edit_file` writes files without prompting either.
+
+## usage
+
+Requires a llama-server (or anything else OpenAI-compatible) on
+`http://127.0.0.1:8080`.
+
+```bash
+python -m venv .venv
+.venv/bin/pip install openai ddgs lxml
+
+# start a chat (auto-named chat_NNN, saved to chats/ on exit)
+python localhost.py
+
+# resume / name a chat
+python localhost.py my-chat
+
+# flags
+python localhost.py -m   # memoryless: no memory tools, temp-chat system prompt
+python localhost.py -t   # temporary: nothing saved to chats/
+```
+
+`-t` and a chat name don't combine (a resumed chat would never be saved
+back), so that's a parser error.
+
+In the chat: type a message and send with an empty line; first empty line
+quits. `ctrl-C` exits, enter during generation interrupts it.
+
+There's also a `~/bin/chat` wrapper on my machine that runs the venv's
+python from anywhere.
+
+## files in the repo
+
+```
+localhost.py     chat loop, streaming, display, interrupts
+agent.py         tool dispatch, persistence, overflow trimming
+tool_schemas.py  tool JSON schemas
+read_memory.py   memory tool (read)
+update_memory.py memory tool (write)
+run_command.py   shell tool + safe-command guard
+files.py         edit_file tool
+web.py           fetch_source / web_search helpers
+do_search.py     ddgs search script (subprocess of web.py)
+send_to.py       discord DM via REST
+ask_user.py      mid-turn user question
+style.py         ANSI + stream markdown formatting
+memory.md        the agent's persistent memory (gitignored)
+chats/           saved chats (gitignored)
+```
+
+## .env
+
+For `send_to` (discord REST):
+
+```
+TOKEN=...
+USER_ID=...
+```
+
+Gitignored — copy a `.env` in if you want discord output.

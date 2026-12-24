@@ -8,6 +8,22 @@ def _resolve(path: str) -> str:
     return os.path.abspath(os.path.expanduser(path))
 
 
+def _dir_hint(resolved: str) -> str:
+    """Explain a missing parent dir, listing the nearest existing ancestor's contents."""
+    ancestor = resolved
+    while not os.path.isdir(ancestor):
+        parent = os.path.dirname(ancestor)
+        if parent == ancestor:
+            return ""
+        ancestor = parent
+    try:
+        entries = sorted(os.listdir(ancestor))
+    except OSError:
+        entries = []
+    shown = ", ".join(entries[:10]) + (" ..." if len(entries) > 10 else "")
+    return f" nearest existing ancestor: {ancestor!r} (contains: {shown or 'nothing'})" if shown else f" nearest existing ancestor: {ancestor!r}"
+
+
 def _describe(content: str) -> str:
     lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
     return f"{lines} lines, {len(content)} bytes"
@@ -45,8 +61,16 @@ def edit_file(
     if action == "create":
         if content is None:
             return "[ERROR] create requires 'content'"
+        if os.path.isdir(resolved):
+            return f"[ERROR] path is a directory, not a file: {resolved}"
         if os.path.exists(resolved) and not overwrite:
             return f"[ERROR] file exists: {resolved} (pass overwrite=true or use replace)"
+        parent = os.path.dirname(resolved)
+        if not os.path.isdir(parent):
+            return (
+                f"[ERROR] directory not found: {parent} does not exist, cannot create {resolved}."
+                f"{_dir_hint(resolved)} Fix the path or create the directory first."
+            )
         existed = os.path.exists(resolved)
         with open(resolved, "w") as f:
             f.write(content)
@@ -61,7 +85,12 @@ def edit_file(
     if old_text == new_text:
         return f"[NO-OP] old_text and new_text are identical, file untouched: {resolved}"
     if not os.path.isfile(resolved):
-        return f"[ERROR] file not found: {resolved}"
+        msg = f"[ERROR] file not found: {resolved}"
+        if os.path.isdir(resolved):
+            msg += " (path is a directory, not a file)"
+        elif not os.path.isdir(os.path.dirname(resolved)):
+            msg += f" (parent dir missing{_dir_hint(resolved)})"
+        return msg
 
     with open(resolved) as f:
         original = f.read()
