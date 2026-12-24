@@ -159,13 +159,17 @@ def serialize_message(msg) -> dict:
 
 
 def load_chat(name: str):
-    """Return the saved messages for chat `name`, or None if it doesn't exist."""
+    """Return (messages, ctx_total) for chat `name`, or None if it doesn't
+    exist. ctx_total is the context-usage saved with the chat (None for old
+    chats that predate it)."""
     path = CHATS_DIR / f"{name}.json"
     if path.exists():
-        saved = json.loads(path.read_text()).get("messages", [])
+        payload = json.loads(path.read_text())
+        saved = payload.get("messages", [])
         # drop saved system messages; the fresh one is added by the caller
-        return [m for m in saved
-                if not (isinstance(m, dict) and m.get("role") == "system")]
+        messages = [m for m in saved
+                    if not (isinstance(m, dict) and m.get("role") == "system")]
+        return messages, payload.get("ctx_total")
     return None
 
 
@@ -178,13 +182,15 @@ def next_chat_name() -> str:
     return f"chat_{n:03d}"
 
 
-def save_chat(name: str, messages: list):
+def save_chat(name: str, messages: list, ctx_total: int | None = None):
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     path = CHATS_DIR / f"{name}.json"
     payload = {
         "chat_name": name,
         "messages": [serialize_message(m) for m in messages],
     }
+    if ctx_total is not None:
+        payload["ctx_total"] = ctx_total
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     return path
 

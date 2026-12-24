@@ -49,6 +49,15 @@ def get_context_size():
 
 CONTEXT_SIZE = get_context_size()
 
+
+def format_usage(total: int) -> str:
+    """Context-usage string, shared by the progress display, the after-reply
+    line, and the on-resume line."""
+    if CONTEXT_SIZE:
+        return f"{total}/{CONTEXT_SIZE} ({100 * total / CONTEXT_SIZE:.0f}%)"
+    return str(total)
+
+
 def prompt_progress_loop(stop: threading.Event, progress: list):
     """Animate a spinner (frames from spinner.sh, 10fps) and show the prompt
     progress text in place. progress[0] is updated by the stream loop with
@@ -141,11 +150,18 @@ if __name__ == "__main__":
         }
     ]
 
+    # context usage of the latest request; persisted with the chat so it can
+    # be shown again on resume without sending a message
+    last_ctx_total = None
+
     if not auto_new:
-        saved = load_chat(chat_name)
-        if saved is not None:
+        loaded = load_chat(chat_name)
+        if loaded is not None:
+            saved, last_ctx_total = loaded
             messages.extend(saved)
             print(dim(f"[resumed chat '{chat_name}' with {len(saved)} saved messages]"))
+            if last_ctx_total is not None:
+                print(dim(f"  context: {format_usage(last_ctx_total)}"))
         else:
             print(dim(f"[no chat named '{chat_name}' found, starting a new one]"))
 
@@ -208,18 +224,13 @@ if __name__ == "__main__":
                                         total = pp.get("total", 0)
                                         if total:
                                             # remember the context usage of the
-                                            # latest request to print after the reply
+                                            # latest request to print after the
+                                            # reply and persist with the chat
                                             ctx_total = total
-                                            # total = this chat's prompt tokens; show
-                                            # how much of the context window it fills
-                                            if CONTEXT_SIZE:
-                                                usage = (f"{total}/{CONTEXT_SIZE} "
-                                                         f"({100 * total / CONTEXT_SIZE:.0f}%)")
-                                            else:
-                                                usage = str(total)
+                                            last_ctx_total = total
                                             prompt_progress[0] = (
                                                 f"progress: {pp.get('processed', 0) / total:.2f}, "
-                                                f"{usage}")
+                                                f"{format_usage(total)}")
                                         continue
 
                                     if first:
@@ -342,15 +353,11 @@ if __name__ == "__main__":
 
             # total context usage after the model's reply, right before "You: "
             if ctx_total:
-                if CONTEXT_SIZE:
-                    print(dim(f"\n  context: {ctx_total}/{CONTEXT_SIZE} "
-                              f"({100 * ctx_total / CONTEXT_SIZE:.0f}%)"))
-                else:
-                    print(dim(f"\n  context: {ctx_total} tokens"))
+                print(dim(f"\n  context: {format_usage(ctx_total)}"))
 
     finally:
         if temporary:
             print(dim("\n[temporary chat, not saved]"))
         elif chat_name:
-            path = save_chat(chat_name, messages)
+            path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
             print(dim(f"\n[saved chat '{chat_name}' to {path}]"))
