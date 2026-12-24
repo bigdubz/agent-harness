@@ -1,7 +1,7 @@
 """send_to tool: push a message to the user through an external service.
 
-The discord path is a stateless REST send using the remote-control bot's
-identity (TOKEN + HER_ID from its .env, or the process environment) — no
+The discord path is a stateless REST send using the discord bot's identity
+(TOKEN + USER_ID from this repo's .env, or the process environment) — no
 bot process needs to be running, so nothing is left behind afterwards.
 """
 
@@ -18,9 +18,9 @@ MAX_429_RETRIES = 3
 
 
 def _load_env():
-    """TOKEN/HER_ID from the process env, falling back to remote-control/.env."""
+    """TOKEN/USER_ID from the process env, falling back to this repo's .env."""
     env = {}
-    env_file = Path(__file__).resolve().parent.parent / "remote-control" / ".env"
+    env_file = Path(__file__).resolve().parent / ".env"
     try:
         for line in env_file.read_text().splitlines():
             line = line.strip()
@@ -36,9 +36,9 @@ def _load_env():
 def _discord_send(message: str) -> str:
     env = _load_env()
     token = os.getenv("TOKEN") or env.get("TOKEN")
-    her_id = os.getenv("HER_ID") or env.get("HER_ID")
-    if not token or not her_id:
-        return "[ERROR] No discord config: TOKEN/HER_ID missing from env and remote-control/.env."
+    user_id = os.getenv("USER_ID") or env.get("USER_ID")
+    if not token or not user_id:
+        return "[ERROR] No discord config: TOKEN/USER_ID missing from env and .env."
 
     def request(method: str, path: str, body: dict) -> dict:
         req = urllib.request.Request(
@@ -69,7 +69,7 @@ def _discord_send(message: str) -> str:
         return {}
 
     try:
-        channel = request("POST", "/users/@me/channels", {"recipient_id": her_id})
+        channel = request("POST", "/users/@me/channels", {"recipient_id": user_id})
         channel_id = channel.get("id")
         if not channel_id:
             return f"[ERROR] Could not open a discord DM channel: {channel}"
