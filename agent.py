@@ -20,6 +20,7 @@ import run_command
 import files
 import web
 import ask_user
+import send_to
 from openai import BadRequestError
 
 
@@ -130,6 +131,9 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
 
     elif call.function.name == "ask_user":
         return ask(args.get("question"))
+
+    elif call.function.name == "send_to":
+        return send_to.send_to(args.get("service"), args.get("message"))
 
     elif call.function.name == "edit_file":
         return files.edit_file(

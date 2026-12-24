@@ -189,6 +189,32 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "send_to",
+            "description": (
+                "Send a message to the user through an external service "
+                "(e.g. a Discord DM). Use this to reach the user outside the "
+                "current chat, e.g. to ping them when a long task finishes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "service": {
+                        "type": "string",
+                        "enum": ["discord"],
+                        "description": "Which service to send through. Currently only discord."
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "The message text to send."
+                    }
+                },
+                "required": ["service", "message"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "ask_user",
             "description": (
                 "Ask the user a question and wait for their answer. Use this to "
