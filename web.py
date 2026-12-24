@@ -40,7 +40,21 @@ def _fallback_urllib(url: str, raw_html: bool) -> str:
     return page if raw_html else strip_html_noise(page)
 
 
-def fetch_source(url: str, max_chars: int = 15000, raw_html: bool = False) -> str:
+def _window(text: str, offset: int, max_chars: int) -> str:
+    offset = max(0, offset)
+    if offset >= len(text):
+        return f"[offset {offset} is past the end of content ({len(text)} chars)]"
+    end = offset + max_chars
+    chunk = text[offset:end]
+    if end < len(text):
+        return chunk + (
+            f"\n\n[... truncated at {end}/{len(text)} chars — call fetch_source "
+            f"again with offset={end} and the same url/max_chars to fetch more]"
+        )
+    return chunk + f"\n\n[end of content: {len(text)} chars total]"
+
+
+def fetch_source(url: str, max_chars: int = 15000, offset: int = 0, raw_html: bool = False) -> str:
     clean = (url or "").strip()
     parsed = urlparse(clean)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -50,7 +64,7 @@ def fetch_source(url: str, max_chars: int = 15000, raw_html: bool = False) -> st
 
     if raw_html:
         try:
-            return _fallback_urllib(clean, raw_html=True)[:max_chars]
+            return _window(_fallback_urllib(clean, raw_html=True), offset, max_chars)
         except Exception as exc:
             return json.dumps({"error": f"Failed to fetch raw HTML for {clean}: {exc}"})
 
@@ -64,11 +78,11 @@ def fetch_source(url: str, max_chars: int = 15000, raw_html: bool = False) -> st
             content = ""
 
         if content and content.strip():
-            return content.strip()[:max_chars]
+            return _window(content.strip(), offset, max_chars)
     except Exception:
         pass
 
     try:
-        return _fallback_urllib(clean, raw_html=False)[:max_chars]
+        return _window(_fallback_urllib(clean, raw_html=False), offset, max_chars)
     except Exception as exc:
         return json.dumps({"error": f"Failed to extract or fetch {clean}: {exc}"})

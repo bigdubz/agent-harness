@@ -61,8 +61,10 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
     elif call.function.name == "fetch_source":
         url = args.get("url", "")
         max_chars = int(args.get("max_chars", 12000))
+        offset = int(args.get("offset", 0))
+        raw_html = bool(args.get("raw_html", False))
         print(f"  [fetching: {url}]")
-        return web.fetch_source(url, max_chars=max_chars)
+        return web.fetch_source(url, max_chars=max_chars, offset=offset, raw_html=raw_html)
 
     elif call.function.name == "read_memory":
         print(f"  [reading memory]")

@@ -17,12 +17,13 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "fetch_source",
-            "description": "Fetch raw HTML source from a complete URL starting with http:// or https://. Never pass relative paths like /go/... or /url?...",
+            "description": "Fetch raw HTML source from a complete URL starting with http:// or https://. Never pass relative paths like /go/... or /url?... Returns text from char offset up to offset + max_chars; if the output is truncated, call again with the offset it tells you to fetch more.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "Full HTTP/HTTPS URL"},
                     "max_chars": {"type": "integer", "description": "Max characters to return"},
+                    "offset": {"type": "integer", "description": "Character offset to start fetching from (default 0). On a truncated result, call again with offset = the value printed in the truncation notice."},
                     "raw_html": {"type": "boolean", "description": "Set true only if raw HTML tags/source code are needed; false for cleaner text."}
                 },
                 "required": ["url"],
