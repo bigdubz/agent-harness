@@ -13,37 +13,52 @@ import urllib.request
 from agent import (handle_tool_call, handle_overflow,
                    load_chat, save_chat, next_chat_name)
 from tool_schemas import TOOLS
+from style import StreamFormatter, dim
 from openai import OpenAI, LengthFinishReasonError, BadRequestError
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
 
 phase = None
+formatter = None  # active markdown formatter while streaming a response
+
 
 def set_phase(new_phase: str, label: str):
-    global phase
+    global phase, formatter
     if phase != new_phase:
+        if formatter is not None:
+            print(formatter.flush(), end="", flush=True)
+            formatter = None
         if phase is not None:
             print()
-        print(f"[{label}] ", end="", flush=True)
+        print(dim(f"[{label}] "), end="", flush=True)
         phase = new_phase
 
 
-def prompt_progress_loop(stop: threading.Event):
-    """Poll llama-server /slots and print prompt-processing progress in place."""
+SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]  # from spinner.sh
+
+
+def get_context_size():
+    """Fetch the server's context size once at startup (n_ctx from /slots)."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/slots", timeout=2) as resp:
+            slots = json.loads(resp.read())
+        return slots[0].get("n_ctx") if slots else None
+    except Exception:
+        return None
+
+
+CONTEXT_SIZE = get_context_size()
+
+def prompt_progress_loop(stop: threading.Event, progress: list):
+    """Animate a spinner (frames from spinner.sh, 10fps) and show the prompt
+    progress text in place. progress[0] is updated by the stream loop with
+    llama-server's own prompt_progress values (via return_progress)."""
+    frame = 0
     while not stop.is_set():
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/slots", timeout=1) as resp:
-                slots = json.loads(resp.read())
-            if slots:
-                total = slots[0].get("n_prompt_tokens", 0)
-                done = slots[0].get("n_prompt_tokens_processed", 0)
-                cached = slots[0].get("n_prompt_tokens_cache", 0)
-                if total:
-                    print(f"\r  [prompt: {done}/{total} tokens, {cached} cached]",
-                          end="", flush=True)
-        except Exception:
-            pass
-        stop.wait(0.2)
+        print(f"\r  {SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]} {progress[0]}",
+              end="", flush=True)
+        frame += 1
+        stop.wait(0.1)
 
 
 def read_multiline() -> str:
@@ -99,10 +114,10 @@ if __name__ == "__main__":
     if auto_new:
         chat_name = next_chat_name()
         if not temporary:
-            print(f"[new chat '{chat_name}', will be saved on exit]")
+            print(dim(f"[new chat '{chat_name}', will be saved on exit]"))
 
     if memoryless:
-        print("[memoryless mode: memory tools disabled]")
+        print(dim("[memoryless mode: memory tools disabled]"))
         tools = [t for t in TOOLS
                  if t["function"]["name"] not in {"read_memory", "update_memory"}]
         system_content = ("You are Qwen running locally, in a temporary-chat style session: "
@@ -130,9 +145,9 @@ if __name__ == "__main__":
         saved = load_chat(chat_name)
         if saved is not None:
             messages.extend(saved)
-            print(f"[resumed chat '{chat_name}' with {len(saved)} saved messages]")
+            print(dim(f"[resumed chat '{chat_name}' with {len(saved)} saved messages]"))
         else:
-            print(f"[no chat named '{chat_name}' found, starting a new one]")
+            print(dim(f"[no chat named '{chat_name}' found, starting a new one]"))
 
     try:
         pending_input = None
@@ -154,6 +169,7 @@ if __name__ == "__main__":
             while True:
                 timings = None
                 interrupt = None
+                ctx_total = None
 
                 try:
                     with client.chat.completions.stream(
@@ -161,10 +177,13 @@ if __name__ == "__main__":
                         messages=messages,
                         tools=tools,
                         stream_options={"include_usage": True},
+                        extra_body={"return_progress": True},
                     ) as stream:
                         stop_progress = threading.Event()
+                        prompt_progress = ["progress: 0.00"]
                         threading.Thread(target=prompt_progress_loop,
-                                         args=(stop_progress,), daemon=True).start()
+                                         args=(stop_progress, prompt_progress),
+                                         daemon=True).start()
                         stop_listener = threading.Event()
                         listener_out: list[str] = []
                         threading.Thread(target=stdin_listener,
@@ -178,13 +197,36 @@ if __name__ == "__main__":
                                     print("\r  [interrupt registered]", flush=True)
                                     final = stream.current_completion_snapshot
                                     break
-                                if first:
-                                    first = False
-                                    stop_progress.set()
-                                    print("\r\033[K", end="")  # wipe the progress line
                                 if event.type == "chunk":
                                     chunk = event.chunk
                                     extra = getattr(chunk, "model_extra", None) or {}
+
+                                    # prompt_progress chunk (return_progress=True):
+                                    # llama-server's own progress, fixed total
+                                    pp = extra.get("prompt_progress")
+                                    if pp:
+                                        total = pp.get("total", 0)
+                                        if total:
+                                            # remember the context usage of the
+                                            # latest request to print after the reply
+                                            ctx_total = total
+                                            # total = this chat's prompt tokens; show
+                                            # how much of the context window it fills
+                                            if CONTEXT_SIZE:
+                                                usage = (f"{total}/{CONTEXT_SIZE} "
+                                                         f"({100 * total / CONTEXT_SIZE:.0f}%)")
+                                            else:
+                                                usage = str(total)
+                                            prompt_progress[0] = (
+                                                f"progress: {pp.get('processed', 0) / total:.2f}, "
+                                                f"{usage}")
+                                        continue
+
+                                    if first:
+                                        first = False
+                                        stop_progress.set()
+                                        print("\r\033[K", end="")  # wipe the progress line
+
                                     chunk_timings = getattr(chunk, "timings", None) or extra.get("timings")
                                     if chunk_timings:
                                         timings = chunk_timings
@@ -195,30 +237,35 @@ if __name__ == "__main__":
                                         reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                                         if reasoning:
                                             set_phase("thinking", "Thinking")
-                                            print(reasoning, end="", flush=True)
+                                            print(dim(reasoning), end="", flush=True)
                                             continue
 
                                         if delta.tool_calls:
                                             set_phase("tool_call", "Calling tool")
                                             for tc in delta.tool_calls:
                                                 if tc.function and tc.function.arguments:
-                                                    print(tc.function.arguments, end="", flush=True)
+                                                    print(dim(tc.function.arguments), end="", flush=True)
                                             continue
 
                                 if event.type == "content.delta" and event.delta:
                                     set_phase("responding", "Response")
-                                    print(event.delta, end="", flush=True)
+                                    if formatter is None:
+                                        formatter = StreamFormatter()
+                                    print(formatter.feed(event.delta), end="", flush=True)
                         except KeyboardInterrupt:
                             print()
                             quit_requested = True
                         except LengthFinishReasonError as exc:
                             # context/token limit hit mid-response; keep what was generated
                             print()
-                            print("  [length limit reached, using partial response]")
+                            print(dim("  [length limit reached, using partial response]"))
                             final = exc.completion
 
                         stop_progress.set()
                         stop_listener.set()
+                        if formatter is not None:
+                            print(formatter.flush(), end="", flush=True)
+                            formatter = None
                         if listener_out:
                             interrupt = listener_out[0]
                         if final is None:
@@ -231,13 +278,19 @@ if __name__ == "__main__":
                     if trimmed is None:
                         raise
                     needed, avail = trimmed
-                    print(f"\n  [context overflow: {needed} > {avail} tokens, dropping oldest messages]")
+                    print(dim(f"\n  [context overflow: {needed} > {avail} tokens, dropping oldest messages]"))
                     continue
                 if quit_requested:
                     break
 
                 print()
                 msg = final.choices[0].message
+
+                # the SDK's stream accumulator concatenates role deltas, and
+                # llama-server sends a role delta on every progress partial,
+                # so the saved role can come out "assistantassistant..."
+                if msg.role and msg.role != "assistant" and msg.role.startswith("assistant"):
+                    msg.role = "assistant"
 
                 # a cancelled generation can leave broken tool-call args; drop those
                 broken_args = False
@@ -262,7 +315,7 @@ if __name__ == "__main__":
 
                     pp_str = f"pp: {pp_tps:.1f} t/s ({prompt_n} eval, {cache_n} cached)" if pp_tps is not None else "pp: n/a"
                     tg_str = f"tg: {tg_tps:.1f} t/s ({pred_n} toks)" if tg_tps is not None else "tg: n/a"
-                    print(f"\n{pp_str} | {tg_str}")
+                    print(dim(f"\n{pp_str} | {tg_str}"))
 
                 if interrupt is not None:
                     if interrupt.strip():
@@ -287,9 +340,17 @@ if __name__ == "__main__":
             if quit_requested:
                 break
 
+            # total context usage after the model's reply, right before "You: "
+            if ctx_total:
+                if CONTEXT_SIZE:
+                    print(dim(f"\n  context: {ctx_total}/{CONTEXT_SIZE} "
+                              f"({100 * ctx_total / CONTEXT_SIZE:.0f}%)"))
+                else:
+                    print(dim(f"\n  context: {ctx_total} tokens"))
+
     finally:
         if temporary:
-            print("\n[temporary chat, not saved]")
+            print(dim("\n[temporary chat, not saved]"))
         elif chat_name:
             path = save_chat(chat_name, messages)
-            print(f"\n[saved chat '{chat_name}' to {path}]")
+            print(dim(f"\n[saved chat '{chat_name}' to {path}]"))
