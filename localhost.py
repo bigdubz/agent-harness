@@ -14,7 +14,7 @@ from agent import (handle_tool_call, handle_overflow,
                    load_chat, save_chat, next_chat_name)
 from tool_schemas import TOOLS
 from style import StreamFormatter, dim
-from openai import OpenAI, LengthFinishReasonError, BadRequestError
+from openai import OpenAI, LengthFinishReasonError, BadRequestError, APIConnectionError
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
 
@@ -181,6 +181,7 @@ if __name__ == "__main__":
             messages.append({"role": "user", "content": user_input})
 
             quit_requested = False
+            connection_lost = False
 
             while True:
                 timings = None
@@ -290,6 +291,19 @@ if __name__ == "__main__":
                         raise
                     needed, avail = trimmed
                     print(dim(f"\n  [context overflow: {needed} > {avail} tokens, dropping oldest messages]"))
+                    continue
+                except APIConnectionError:
+                    # llama-server isn't running (yet); drop the message we
+                    # already appended so it isn't duplicated on retry, and
+                    # bail out to the outer loop to re-prompt instead of
+                    # retrying (a bare continue would loop the inner retry loop)
+                    messages.pop()
+                    base = str(client.base_url).rstrip("/").removesuffix("/v1")
+                    print(dim(f"\n  [llama-server not reachable at {base} "
+                              f"— start it, then send your message again]"))
+                    connection_lost = True
+                    break
+                if connection_lost:
                     continue
                 if quit_requested:
                     break
