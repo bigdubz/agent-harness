@@ -4,8 +4,23 @@ import subprocess
 SAFE_COMMANDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "awk", "ls", "pwd",
     "echo", "printf", "wc", "diff", "sort", "uniq", "tr", "cut", "which",
-    "basename", "dirname", "date", "find", "cd",
+    "basename", "dirname", "date", "find", "cd", "curl",
 }
+
+# curl flags that write a file; -o/-O also hide inside clusters like -sLo
+_CURL_OUTPUT_FLAGS = {"--output", "--output-dir", "--remote-name",
+                      "--remote-header-name"}
+
+
+def _curl_safe(segment: str) -> bool:
+    for w in segment.split()[1:]:
+        if w.startswith("--"):
+            if w.split("=")[0] in _CURL_OUTPUT_FLAGS:
+                return False
+        elif w.startswith("-") and any(ch in w for ch in "oO"):
+            return False
+    return True
+
 
 _FIND_EXEC_FLAGS = {"-exec", "-execdir", "-ok", "-okdir"}
 
@@ -62,6 +77,8 @@ def _segment_safe(segment: str) -> bool:
     name = first.rsplit("/", 1)[-1]
     if name == "git":
         return _git_subcommand_safe(segment)
+    if name == "curl":
+        return _curl_safe(segment)
     if name not in SAFE_COMMANDS:
         return False
     if name == "find" and any(w in _FIND_EXEC_FLAGS for w in words[1:]):
