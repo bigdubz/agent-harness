@@ -4,7 +4,7 @@ Returns the user's answer verbatim as a plain string, or an
 [ERROR]/[NO ANSWER] marker for the agent to handle.
 """
 
-import send_to
+from . import send_to
 
 
 def ask_user(question) -> str:

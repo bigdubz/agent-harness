@@ -8,7 +8,7 @@ _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
 _BULLET_PREFIX_RE = re.compile(r"^\s*[-*+]\s+")
 
-MEMORY_PATH = Path(__file__).resolve().parent / "memory.md"
+MEMORY_PATH = Path(__file__).resolve().parent.parent / "memory.md"
 MANDATORY_SECTIONS = ("about", "communication_style", "memory_rules")
 
 

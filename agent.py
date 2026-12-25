@@ -14,13 +14,8 @@ import json
 import re
 from pathlib import Path
 
-import update_memory as memory
-import read_memory
-import run_command
-import files
-import web
-import ask_user
-import send_to
+from tools import (update_memory as memory, read_memory, run_command,
+                   files, web, ask_user, send_to)
 from openai import BadRequestError
 
 

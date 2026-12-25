@@ -60,7 +60,7 @@ import localhost
 from localhost import client, format_usage, build_tools
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
                    next_chat_name)
-from send_to import ping, discord_reply
+from tools.send_to import ping, discord_reply
 
 
 class QuitRequested(Exception):

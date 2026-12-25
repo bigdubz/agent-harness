@@ -22,7 +22,7 @@ PING_LIMIT = 400          # prompts can be huge; pings are just a nudge
 def _load_env():
     """TOKEN/USER_ID from the process env, falling back to this repo's .env."""
     env = {}
-    env_file = Path(__file__).resolve().parent / ".env"
+    env_file = Path(__file__).resolve().parent.parent / ".env"
     try:
         for line in env_file.read_text().splitlines():
             line = line.strip()

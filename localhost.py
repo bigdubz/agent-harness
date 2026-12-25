@@ -10,7 +10,7 @@ import sys
 import threading
 import urllib.request
 
-import read_memory
+from tools import read_memory
 from agent import (handle_tool_call, handle_overflow,
                    load_chat, save_chat, next_chat_name)
 from tool_schemas import TOOLS
