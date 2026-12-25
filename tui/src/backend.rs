@@ -43,6 +43,13 @@ pub enum Event {
     /// the prompt ping) — composer reverts to Chat
     Resolved { id: u64 },
     Progress { text: String },
+    /// total time a response took — stamped bottom-right of it
+    Elapsed { seconds: f64 },
+    /// how long the thinking block took — "thought for Xs"
+    ThinkingElapsed { seconds: f64 },
+    /// wall time of one tool call (includes any confirm wait) — summed
+    /// onto its group's header
+    ToolElapsed { seconds: f64 },
     Stats { text: String },
     Context { used: u64, total: u64 },
     TurnStart,

@@ -146,6 +146,57 @@ fn pad_lines(lines: Vec<Line<'static>>, pad: &str) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// "42s" / "1m 05s" — the shared duration format for all the timings.
+fn fmt_duration(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
+}
+
+/// Dim " · Xs" stamp from a tool group's per-call timings (the sum of
+/// whatever has finished); None while no call has a timing yet.
+fn elapsed_stamp(calls: &[ToolCall]) -> Option<Span<'static>> {
+    let es: Vec<f64> = calls.iter().filter_map(|c| c.elapsed).collect();
+    if es.is_empty() {
+        return None;
+    }
+    let total: f64 = es.iter().sum();
+    Some(Span::styled(
+        format!(" · {}", fmt_duration(total)),
+        Style::default().add_modifier(Modifier::DIM),
+    ))
+}
+
+/// The response's total-time stamp ("· 42s" / "· 1m 05s"), right-aligned
+/// on the response's last line — or on its own line when there's no room
+/// left (a re-wrapped overflow would desync the scroll math by a line).
+fn append_elapsed(lines: &mut Vec<Line<'static>>, secs: f64, width: usize) {
+    let label = format!("· {}", fmt_duration(secs));
+    let d = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
+    let w = UnicodeWidthStr::width(label.as_str());
+    let last_w = lines.last().map(|l| {
+        l.spans
+            .iter()
+            .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
+            .sum::<usize>()
+    }).unwrap_or(0);
+    let pad = width.saturating_sub(w + last_w);
+    if pad >= 1 {
+        if let Some(last) = lines.last_mut() {
+            last.spans.push(Span::raw(" ".repeat(pad)));
+            last.spans.push(Span::styled(label, d));
+            return;
+        }
+    }
+    lines.push(Line::from(vec![
+        Span::raw(" ".repeat(width.saturating_sub(w))),
+        Span::styled(label, d),
+    ]));
+}
+
 /// Expanded detail of one call: pretty-printed args + result.
 fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -211,7 +262,7 @@ fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<
 /// tab (4 spaces — ratatui doesn't expand real tabs). Responses are the
 /// model's reply and the user's own messages; those stay flush left.
 pub fn item_lines(item: &Item, width: usize) -> Vec<Line<'static>> {
-    let response = matches!(item.kind, ItemKind::User(_) | ItemKind::Assistant(_));
+    let response = matches!(item.kind, ItemKind::User(_) | ItemKind::Assistant { .. });
     let indent = if response { "" } else { "    " };
     let inner_w = width.saturating_sub(UnicodeWidthStr::width(indent));
     let mut lines = item_body(item, inner_w);
@@ -248,10 +299,10 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
             }
             lines
         }
-        ItemKind::Assistant(t) => {
+        ItemKind::Assistant { text, elapsed } => {
             // same as above: reserve 2 cols for the ◆ prefix so the
             // prefixed first line doesn't overflow the reserved width
-            let mut lines = markdown::render(t, width.saturating_sub(2));
+            let mut lines = markdown::render(text, width.saturating_sub(2));
             // symbol prefix so model replies stand out from user text
             if let Some(first) = lines.first_mut() {
                 let mut spans = vec![Span::styled(
@@ -261,10 +312,19 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                 spans.append(&mut first.spans);
                 *first = Line::from(spans);
             }
+            if let Some(secs) = elapsed {
+                append_elapsed(&mut lines, *secs, width);
+            }
             lines
         }
-        ItemKind::Thinking { text, expanded, done } => {
-            let label = if *done { "thinking".to_string() } else { "thinking…".to_string() };
+        ItemKind::Thinking { text, expanded, done, elapsed } => {
+            let label = if !*done {
+                "thinking…".to_string()
+            } else if let Some(e) = elapsed {
+                format!("thought for {}", fmt_duration(*e))
+            } else {
+                "thinking".to_string()
+            };
             let header = Span::styled(
                 format!("● {label}"),
                 d.add_modifier(Modifier::ITALIC),
@@ -304,6 +364,9 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                 if !*done {
                     header.push(Span::styled(" …".to_string(), d));
                 }
+                if let Some(stamp) = elapsed_stamp(calls) {
+                    header.push(stamp);
+                }
                 return vec![Line::from(header)];
             }
 
@@ -317,6 +380,11 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                         summary,
                         Style::default().add_modifier(Modifier::BOLD),
                     ));
+                    if *done {
+                        if let Some(stamp) = elapsed_stamp(calls) {
+                            header.push(stamp);
+                        }
+                    }
                 } else {
                     let (_, prog) = bundle_labels(name, calls.len());
                     header.push(Span::styled(prog, d.add_modifier(Modifier::ITALIC)));
@@ -584,7 +652,7 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
     let mut right = String::new();
     if app.busy {
         let frame = SPINNER_FRAMES[(app.tick % SPINNER_FRAMES.len() as u64) as usize];
-        let prog = app.progress.as_deref().map(|p| format!(" {p}")).unwrap_or_default();
+        let prog = app.progress.as_deref().map(|p| format!(" · {p}")).unwrap_or_default();
         right.push_str(&format!(
             "{frame} {}{prog}  ",
             phase_label(&app.phase)

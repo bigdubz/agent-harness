@@ -19,7 +19,20 @@ stdout events (one json object per line, tagged by "type"):
     tool_result   {name, text}                tool output
     confirm       {id, command, reason, working_dir, timeout}  run_command guard
     ask_user      {id, question}              ask_user tool
-    progress      {text}                      prompt-processing progress
+    progress      {text}                      "progress {pct}%" while the
+                                              prompt is processed
+    elapsed       {seconds}                   total time a response took;
+                                              the tui stamps it bottom-right
+                                              of the response and it is
+                                              saved with the chat
+    thinking_elapsed {seconds}                how long a thinking block took
+                                              ("thought for Xs"); saved as
+                                              "thinking_elapsed" on the
+                                              assistant message
+    tool_elapsed  {seconds}                   wall time of one tool call
+                                              (summed onto the group's
+                                              header); saved as "tool_times"
+                                              on the assistant message
     stats         {text}                      pp/tg timings line
     context       {used, total}               context usage: live during a
                                               turn (prompt processing + each
@@ -57,9 +70,9 @@ import time
 from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
 
 import localhost
-from localhost import client, format_usage, build_tools
+from localhost import client, build_tools
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
-                   next_chat_name)
+                   next_chat_name, serialize_message)
 from tools.send_to import ping, discord_reply
 
 
@@ -126,9 +139,17 @@ def replay_history(b: "Backend", saved: list) -> None:
                 b.emit(type="thinking", text=reasoning)
                 # phase change closes the thinking block (collapses it)
                 b.emit(type="phase", phase=None)
+                t_el = m.get("thinking_elapsed")
+                if isinstance(t_el, (int, float)):
+                    b.emit(type="thinking_elapsed", seconds=t_el)
             content = msg_text(m.get("content"))
             if content:
                 b.emit(type="response", text=content)
+                # the response's saved total-time stamp, if it has one
+                el = m.get("elapsed")
+                if isinstance(el, (int, float)):
+                    b.emit(type="elapsed", seconds=el)
+            times = m.get("tool_times") or []
             for i, call in enumerate(m.get("tool_calls") or []):
                 fn = call.get("function") or {}
                 names[call.get("id")] = fn.get("name", "?")
@@ -139,6 +160,9 @@ def replay_history(b: "Backend", saved: list) -> None:
                 args = fn.get("arguments") or ""
                 if args:
                     b.emit(type="tool_delta", text=args, index=i)
+                # per-call wall time, same order as tool_times
+                if i < len(times) and isinstance(times[i], (int, float)):
+                    b.emit(type="tool_elapsed", seconds=times[i])
         elif role == "tool":
             b.emit(type="tool_result",
                    name=names.get(m.get("tool_call_id"), "?"),
@@ -293,7 +317,7 @@ def run(parsed) -> int:
             b.emit(type="user", text=user_text)
             b.emit(type="turn_start")
             messages.append({"role": "user", "content": user_text})
-            ctx_total = _generate(b, messages, tools)
+            ctx_total = _generate(b, messages, tools, time.monotonic())
             if ctx_total is not None:
                 last_ctx_total = ctx_total
             b.emit(type="turn_end")
@@ -309,16 +333,27 @@ def run(parsed) -> int:
     return 0
 
 
-def _generate(b: Backend, messages, tools):
+def _generate(b: Backend, messages, tools, t0: float):
     """One user turn: stream, run tools, loop until the model replies
-    without tool calls (or the user interrupts). Returns the latest
-    prompt_progress total (context usage) or None. Mirrors the inner loop
-    of localhost.py's CLI mode, with events instead of prints."""
+    without tool calls (or the user interrupts). `t0` is the turn start
+    (monotonic), used for the responses' total-time stamps. Returns the
+    latest prompt_progress total (context usage) or None. Mirrors the
+    inner loop of localhost.py's CLI mode, with events instead of prints."""
     ctx_total = None
     connection_lost = False
 
     while True:
         timings = None
+        # thinking-block timing: t0 set when reasoning starts streaming,
+        # elapsed emitted once when the phase leaves thinking
+        think = {"t0": None, "elapsed": None}
+
+        def close_thinking():
+            if think["t0"] is not None and think["elapsed"] is None:
+                think["elapsed"] = time.monotonic() - think["t0"]
+                b.emit(type="thinking_elapsed",
+                       seconds=round(think["elapsed"], 1))
+
         try:
             with client.chat.completions.stream(
                 model="local",
@@ -355,8 +390,8 @@ def _generate(b: Backend, messages, tools):
                                     if now - last_prog > 0.1:
                                         last_prog = now
                                         b.emit(type="progress",
-                                               text=f"{pp.get('processed', 0) / total:.2f}, "
-                                                    f"{format_usage(total)}")
+                                               text=f"progress "
+                                                    f"{100 * pp.get('processed', 0) / total:.0f}%")
                                         # keep the footer's ctx counter live
                                         # while the prompt is processed
                                         b.emit(type="context",
@@ -387,12 +422,15 @@ def _generate(b: Backend, messages, tools):
                                 if reasoning:
                                     if phase != "thinking":
                                         phase = "thinking"
+                                        think["t0"] = time.monotonic()
+                                        think["elapsed"] = None
                                         b.emit(type="phase", phase=phase)
                                     b.emit(type="thinking", text=reasoning)
                                     continue
 
                                 if delta.tool_calls:
                                     if phase != "tool":
+                                        close_thinking()
                                         phase = "tool"
                                         b.emit(type="phase", phase=phase)
                                     for tc in delta.tool_calls:
@@ -412,6 +450,7 @@ def _generate(b: Backend, messages, tools):
 
                         if event.type == "content.delta" and event.delta:
                             if phase != "responding":
+                                close_thinking()
                                 phase = "responding"
                                 b.emit(type="phase", phase=phase)
                             b.emit(type="response", text=event.delta)
@@ -446,6 +485,11 @@ def _generate(b: Backend, messages, tools):
         if connection_lost:
             return ctx_total
 
+        # a turn (or an interrupted generation) can end while still in
+        # thinking — stamp that block too
+        if phase == "thinking":
+            close_thinking()
+
         msg = final.choices[0].message
 
         # the SDK's stream accumulator concatenates role deltas, and
@@ -462,9 +506,26 @@ def _generate(b: Backend, messages, tools):
                 broken_args = True
                 break
         keep_msg = bool(msg.content) or (msg.tool_calls and not broken_args)
+        # total time of the turn so far; stamped on the response
+        elapsed = time.monotonic() - t0
+        had_reasoning = bool(getattr(msg, "reasoning_content", None)
+                             or getattr(msg, "reasoning", None))
         if not interrupted or keep_msg:
-            messages.append(msg)
+            if keep_msg and (msg.content or had_reasoning):
+                # dict + timing keys so the tui can stamp this message now
+                # and on resume (the openai client passes extra keys
+                # through, llama-server ignores them)
+                md = serialize_message(msg)
+                if msg.content:
+                    md["elapsed"] = round(elapsed, 1)
+                if had_reasoning and think["elapsed"] is not None:
+                    md["thinking_elapsed"] = round(think["elapsed"], 1)
+                messages.append(md)
+            else:
+                messages.append(msg)
         # interrupted with nothing generated -> drop the empty partial entirely
+        if keep_msg and msg.content:
+            b.emit(type="elapsed", seconds=elapsed)
 
         # the final context update should include what was just generated,
         # matching the live counter shown during the generation
@@ -496,13 +557,23 @@ def _generate(b: Backend, messages, tools):
                        total=localhost.CONTEXT_SIZE)
             return ctx_total
 
+        # per-call wall times, saved alongside the calls for replay
+        amsg = messages[-1]
+        if not isinstance(amsg, dict):
+            amsg = serialize_message(amsg)
+            messages[-1] = amsg
+        tool_times = amsg.setdefault("tool_times", [])
         for call in msg.tool_calls:
+            t_call = time.monotonic()
             output = handle_tool_call(call, confirm=b.confirm, ask=b.ask,
                                       notify=b.notify)
+            tsec = round(time.monotonic() - t_call, 1)
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.id,
                 "content": output,
             })
             b.emit(type="tool_result", name=call.function.name, text=output)
+            tool_times.append(tsec)
+            b.emit(type="tool_elapsed", seconds=tsec)
         # loop back around to stream the next assistant message

@@ -114,6 +114,11 @@ Back-to-back calls of the same tool bundle into one group ("ran 5 commands",
 call's args and result. The footer's ctx counter updates live while the
 model processes the prompt and generates.
 
+Timings are shown and saved with the chat: each response gets a dim
+total-time stamp at its bottom-right, finished thinking blocks read
+"thought for Xs", and tool groups show their summed wall time on the
+header ("ran 5 commands · 12s").
+
 Resuming a named chat replays its transcript tail: the last 10 "raw
 responses" (your messages and the model's replies with actual content),
 along with the reasoning and tool calls belonging to them. Reasoning and

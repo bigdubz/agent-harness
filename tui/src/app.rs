@@ -13,14 +13,21 @@ pub struct ToolCall {
     /// stream index from the backend, for attributing interleaved
     /// parallel-call arg deltas; None = unknown (FIFO fallback)
     pub idx: Option<usize>,
+    /// wall time of this call (seconds), shown summed on the group's
+    /// header; includes any confirm wait
+    pub elapsed: Option<f64>,
 }
 
 pub enum ItemKind {
     /// dim bracketed status line: "[resumed chat ...]"
     Status(String),
     User(String),
-    Assistant(String),
-    Thinking { text: String, expanded: bool, done: bool },
+    /// `elapsed` = the response's total-time stamp (seconds), set when
+    /// the response finishes; rendered bottom-right, persists on resume
+    Assistant { text: String, elapsed: Option<f64> },
+    /// `elapsed` = how long the thinking took (seconds), set when the
+    /// phase leaves thinking; shown as "thought for Xs"
+    Thinking { text: String, expanded: bool, done: bool, elapsed: Option<f64> },
     /// Back-to-back calls of the same tool bundle into one group
     /// ("ran 5 commands"); `done` = no call is open anymore.
     Tool {
@@ -432,7 +439,7 @@ impl App {
             Event::Thinking { text } => {
                 let mut opened = false;
                 if let Some(it) = self.items.last_mut() {
-                    if let ItemKind::Thinking { text: t, expanded, done } = &mut it.kind {
+                    if let ItemKind::Thinking { text: t, expanded, done, .. } = &mut it.kind {
                         if !*done {
                             t.push_str(&text);
                             *expanded = true;
@@ -442,20 +449,51 @@ impl App {
                 }
                 if !opened {
                     self.push(Item {
-                        kind: ItemKind::Thinking { text, expanded: true, done: false },
+                        kind: ItemKind::Thinking { text, expanded: true, done: false, elapsed: None },
                     });
                 }
             }
             Event::Response { text } => {
                 let mut opened = false;
                 if let Some(it) = self.items.last_mut() {
-                    if let ItemKind::Assistant(t) = &mut it.kind {
+                    if let ItemKind::Assistant { text: t, .. } = &mut it.kind {
                         t.push_str(&text);
                         opened = true;
                     }
                 }
                 if !opened {
-                    self.push(Item { kind: ItemKind::Assistant(text) });
+                    self.push(Item { kind: ItemKind::Assistant { text, elapsed: None } });
+                }
+            }
+            Event::Elapsed { seconds } => {
+                // stamp the response that just finished — the last item
+                // is its Assistant block at this point (also on replay)
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Assistant { elapsed, .. } = &mut it.kind {
+                        *elapsed = Some(seconds);
+                    }
+                }
+            }
+            Event::ThinkingElapsed { seconds } => {
+                // the thinking block that just ended is the last item
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Thinking { elapsed, .. } = &mut it.kind {
+                        *elapsed = Some(seconds);
+                    }
+                }
+            }
+            Event::ToolElapsed { seconds } => {
+                // attribute to the last call of the last group that is
+                // still without a timing (sequential = completion order)
+                'outer: for it in self.items.iter_mut().rev() {
+                    if let ItemKind::Tool { calls, .. } = &mut it.kind {
+                        for c in calls.iter_mut().rev() {
+                            if c.elapsed.is_none() && !c.closed {
+                                c.elapsed = Some(seconds);
+                                break 'outer;
+                            }
+                        }
+                    }
                 }
             }
             Event::ToolStart { name, index } => {
@@ -465,7 +503,7 @@ impl App {
                 if let Some(it) = self.items.last_mut() {
                     if let ItemKind::Tool { name: ln, calls, expanded, done } = &mut it.kind {
                         if ln == &name {
-                            calls.push(ToolCall { args: String::new(), result: None, closed: false, idx: index });
+                            calls.push(ToolCall { args: String::new(), result: None, closed: false, idx: index, elapsed: None });
                             *expanded = true;
                             *done = false;
                             merged = true;
@@ -476,7 +514,7 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name,
-                            calls: vec![ToolCall { args: String::new(), result: None, closed: false, idx: index }],
+                            calls: vec![ToolCall { args: String::new(), result: None, closed: false, idx: index, elapsed: None }],
                             expanded: true,
                             done: false,
                         },
@@ -511,7 +549,7 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name: "?".into(),
-                            calls: vec![ToolCall { args: text, result: None, closed: false, idx: index }],
+                            calls: vec![ToolCall { args: text, result: None, closed: false, idx: index, elapsed: None }],
                             expanded: true,
                             done: false,
                         },
@@ -541,7 +579,7 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name,
-                            calls: vec![ToolCall { args: String::new(), result: Some(text), closed: false, idx: None }],
+                            calls: vec![ToolCall { args: String::new(), result: Some(text), closed: false, idx: None, elapsed: None }],
                             expanded: false,
                             done: true,
                         },
