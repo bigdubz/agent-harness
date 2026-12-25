@@ -214,14 +214,24 @@ impl App {
             if idx == self.selected {
                 break;
             }
-            // item_height already includes the trailing blank separator
+            // item_height already includes the block's pad rows
             line += crate::render::item_height(item, width);
         }
         let h = self.view_h.max(1);
+        // NOTE: `line` is the selected block's pad-above row; its
+        // content starts one row below. down-scrolling pins the whole
+        // block's bottom to the viewport bottom (the mirror of the
+        // top-pin above) so the marker never lands below the edge;
+        // blocks taller than the viewport pin their content top instead.
+        let h_item = crate::render::item_height(&self.items[self.selected], width);
         if line < self.scroll {
             self.scroll = line;
-        } else if line + 1 > self.scroll + h {
-            self.scroll = line + 1 - h;
+        } else if line + h_item > self.scroll + h {
+            self.scroll = if h_item > h {
+                line + 1
+            } else {
+                line + h_item - h
+            };
         }
         self.follow = self.scroll >= self.max_scroll();
     }

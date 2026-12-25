@@ -450,9 +450,10 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
     }
 }
 
-/// Height of one item including its trailing blank separator.
+/// Height of one item including its pad rows (one above + one below —
+/// must match render_transcript or reveal_selected drifts a line per item).
 pub fn item_height(item: &Item, width: usize) -> usize {
-    item_lines(item, width).len() + 1
+    item_lines(item, width).len() + 2
 }
 
 fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
@@ -481,8 +482,39 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
         if item_line_set.is_empty() {
             item_line_set.push(Line::raw(""));
         }
+        // zebra striping: every other item gets a barely-there bg tint,
+        // padded to full width so the band reaches the right edge. each
+        // block centers its text: the block owns one pad row above and
+        // below its content (tinted for tinted blocks, plain for plain
+        // ones). the gap between two blocks is just their two pads
+        // stacked, so spacing is uniform and no row is "shared" between
+        // blocks — per-block padding is what made it look even.
+        let area_w = area.width as usize;
+        let tinted = idx % 2 == 0;
+        let bg = Style::default().bg(Color::Rgb(22, 22, 30));
+        let pad = || {
+            if tinted {
+                Line::styled(" ".repeat(area_w), bg)
+            } else {
+                Line::raw("")
+            }
+        };
+        if tinted {
+            for l in item_line_set.iter_mut() {
+                l.style = bg;
+                let w: usize = l
+                    .spans
+                    .iter()
+                    .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
+                    .sum();
+                if w < area_w {
+                    l.spans.push(Span::raw(" ".repeat(area_w - w)));
+                }
+            }
+        }
+        lines.push(pad());
         lines.extend(item_line_set);
-        lines.push(Line::raw(""));
+        lines.push(pad());
     }
     app.total_lines = lines.len();
 
