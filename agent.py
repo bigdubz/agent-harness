@@ -27,6 +27,44 @@ from openai import BadRequestError
 CHATS_DIR = Path(__file__).resolve().parent / "chats"
 
 
+def _condense_section(md, budget=400):
+    """Shrink a section markdown blob to a compact preview for tool results:
+    heading + bullet count + one truncated line per bullet (as many as fit).
+    Short sections pass through untouched; None (delete_section) stays None."""
+    if md is None:
+        return None
+    if len(md) <= budget:
+        return md
+    lines = md.splitlines()
+    heading = next((l for l in lines if l.startswith("#")), "")
+    bullets, cur = [], None
+    for l in lines:
+        if not l.strip() or l.startswith("#"):
+            continue
+        if l.startswith("- "):
+            cur = l
+            bullets.append(cur)
+        elif cur is None:
+            cur = l          # intro/prefix-less line before any bullet
+            bullets.append(cur)
+        else:
+            cur += " " + l.strip()
+    parts = [heading,
+             f"[{len(bullets)} bullets, {len(md)} chars — condensed; read_memory for full text]"]
+    used = sum(len(p) for p in parts)
+    shown = 0
+    for b in bullets:
+        b = b[:70] + ("…" if len(b) > 70 else "")
+        parts.append(b)
+        used += len(b) + 1
+        shown += 1
+        if used > budget:
+            break
+    if shown < len(bullets):
+        parts.append(f"[... {len(bullets) - shown} more]")
+    return "\n".join(parts)
+
+
 def _stdin_confirm(command, reason, working_dir, timeout) -> str:
     """Default run_command guard: prompt on stdin, return the answer lowercased."""
     print(f"\n  [run_command] {command}")
@@ -100,9 +138,7 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None) -> str:
                 delete_section=args.get("delete_section", False),
                 backup=True,
             )
-            updated = res.section_markdown or ""
-            if len(updated) > 300:
-                updated = updated[:300] + " ...[truncated — read_memory for the full section]"
+            updated = _condense_section(res.section_markdown)
             return json.dumps({
                 "ok": res.ok,
                 "action": res.action,
