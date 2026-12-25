@@ -59,6 +59,10 @@ pub struct App {
     // ui state
     pub focus_transcript: bool,
     pub selected: usize,
+    /// false until k/j navigation happens; the first tab-focus then puts
+    /// the arrow on the LAST toggleable item (the newest one) instead of
+    /// the oldest, so the view doesn't jump to the top of the transcript
+    pub selection_touched: bool,
     pub scroll: usize,
     pub follow: bool,
     pub busy: bool,
@@ -95,6 +99,7 @@ impl App {
             ask_info: None,
             focus_transcript: false,
             selected: 0,
+            selection_touched: false,
             scroll: 0,
             follow: true,
             busy: false,
@@ -135,6 +140,7 @@ impl App {
 
     /// Move selection to the previous toggleable item (k).
     pub fn select_prev(&mut self) {
+        self.selection_touched = true;
         for i in (0..self.selected).rev() {
             if Self::is_toggleable(&self.items[i]) {
                 self.selected = i;
@@ -146,6 +152,7 @@ impl App {
 
     /// Move selection to the next toggleable item (j).
     pub fn select_next(&mut self) {
+        self.selection_touched = true;
         for i in self.selected + 1..self.items.len() {
             if Self::is_toggleable(&self.items[i]) {
                 self.selected = i;
@@ -369,6 +376,16 @@ impl App {
         self.focus_transcript = !self.focus_transcript;
         if self.focus_transcript {
             self.clamp_selection();
+            // first focus (no k/j navigation yet): point the arrow at the
+            // newest toggleable item so the view stays at the bottom
+            if !self.selection_touched {
+                self.selection_touched = true;
+                if let Some(last) = (0..self.items.len()).rev()
+                    .find(|i| Self::is_toggleable(&self.items[*i]))
+                {
+                    self.selected = last;
+                }
+            }
             // snap the selection onto a toggleable item if it sits on one
             if let Some(it) = self.items.get(self.selected) {
                 if !Self::is_toggleable(it) {
