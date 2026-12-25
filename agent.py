@@ -100,12 +100,15 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None) -> str:
                 delete_section=args.get("delete_section", False),
                 backup=True,
             )
+            updated = res.section_markdown or ""
+            if len(updated) > 300:
+                updated = updated[:300] + " ...[truncated — read_memory for the full section]"
             return json.dumps({
                 "ok": res.ok,
                 "action": res.action,
                 "section": res.section,
                 "message": res.message,
-                "updated_section": res.section_markdown,
+                "updated_section": updated,
             })
         except memory.MemoryError as exc:
             return json.dumps({"ok": False, "error": str(exc)})
