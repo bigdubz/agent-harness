@@ -27,6 +27,13 @@ stdout events (one json object per line, tagged by "type"):
     turn_start    {} / turn_end {}            generation busy window
     done          {}                          chat saved, exiting
 
+On resume, the last RAW_RESPONSE_LIMIT "raw responses" (user messages and
+assistant messages with actual content) are replayed through the same
+events (user/thinking/response/tool_start/tool_result) so the tui shows
+the transcript tail; reasoning and tool calls around them are replayed
+too but don't count toward the limit. The model still gets the full
+history — only the display is trimmed.
+
 stdin commands (one json object per line):
     {"cmd":"send","text":...}        new user message
     {"cmd":"confirm","id":...,"answer":...}   guard answer ("y"/"n"/note)
@@ -51,6 +58,79 @@ from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
 
 class QuitRequested(Exception):
     """Raised out of a blocking callback when the tui asks to quit."""
+
+
+# how many raw responses to replay on resume (see replay_history)
+RAW_RESPONSE_LIMIT = 10
+
+
+def msg_text(content) -> str:
+    """Plain text of a message's content (string, or list of parts)."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(content)
+
+
+def is_raw_response(m) -> bool:
+    """A 'raw response' for display purposes: a user message, or an
+    assistant message with actual content. Reasoning and tool calls
+    don't count, but they're replayed alongside their response."""
+    return (m.get("role") in ("user", "assistant")
+            and bool(msg_text(m.get("content")).strip()))
+
+
+def history_window(saved: list):
+    """(start index, total raw responses, raw responses shown). The window
+    is the last RAW_RESPONSE_LIMIT raw responses; when it opens on an
+    assistant message, the preceding assistant/tool chain of that same
+    turn comes along so no response shows up stripped of its tool calls
+    or reasoning — so the shown count can exceed the limit."""
+    idxs = [i for i, m in enumerate(saved) if is_raw_response(m)]
+    total = len(idxs)
+    start = 0
+    if total > RAW_RESPONSE_LIMIT:
+        start = idxs[-RAW_RESPONSE_LIMIT]
+        if saved[start].get("role") == "assistant":
+            while start > 0 and saved[start - 1].get("role") in ("assistant", "tool"):
+                start -= 1
+    shown = sum(1 for m in saved[start:] if is_raw_response(m))
+    return start, total, shown
+
+
+def replay_history(b: "Backend", saved: list) -> None:
+    """Replay the transcript tail on resume: the last RAW_RESPONSE_LIMIT
+    raw responses, plus the thinking blocks and tool calls belonging to
+    them, as display events. Wrapped in turn_start/turn_end so nothing
+    is left marked as live/open."""
+    start, _, _ = history_window(saved)
+    names = {}  # tool_call_id -> tool name, for the result events
+    b.emit(type="turn_start")
+    for m in saved[start:]:
+        role = m.get("role")
+        if role == "user":
+            b.emit(type="user", text=msg_text(m.get("content")))
+        elif role == "assistant":
+            reasoning = m.get("reasoning_content") or m.get("reasoning")
+            if reasoning:
+                b.emit(type="thinking", text=reasoning)
+                # phase change closes the thinking block (collapses it)
+                b.emit(type="phase", phase=None)
+            content = msg_text(m.get("content"))
+            if content:
+                b.emit(type="response", text=content)
+            for i, call in enumerate(m.get("tool_calls") or []):
+                fn = call.get("function") or {}
+                names[call.get("id")] = fn.get("name", "?")
+                b.emit(type="tool_start", name=fn.get("name", "?"), index=i)
+        elif role == "tool":
+            b.emit(type="tool_result",
+                   name=names.get(m.get("tool_call_id"), "?"),
+                   text=msg_text(m.get("content")))
+    b.emit(type="turn_end")
 
 
 class Backend:
@@ -153,10 +233,17 @@ def run(parsed) -> int:
         if loaded is not None:
             saved, last_ctx_total = loaded
             messages.extend(saved)
-            b.emit(type="status",
-                   text=f"resumed chat '{chat_name}' with {len(saved)} saved messages")
+            _, total_raw, shown = history_window(saved)
+            if total_raw > RAW_RESPONSE_LIMIT:
+                b.emit(type="status",
+                       text=f"resumed chat '{chat_name}' ({len(saved)} messages; "
+                            f"showing the last {shown} of {total_raw} responses)")
+            else:
+                b.emit(type="status",
+                       text=f"resumed chat '{chat_name}' with {len(saved)} saved messages")
             if last_ctx_total is not None:
                 b.emit(type="context", used=last_ctx_total, total=localhost.CONTEXT_SIZE)
+            replay_history(b, saved)
         else:
             b.emit(type="status",
                    text=f"no chat named '{chat_name}' found, starting a new one")
