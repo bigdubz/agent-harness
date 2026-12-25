@@ -1,0 +1,393 @@
+"""JSON-events backend for the TUI frontend (tui/).
+
+Same chat loop as localhost.py's CLI mode, but speaking newline-delimited
+JSON over stdio instead of rendering ansi text. Started as:
+
+    python localhost.py --json-events [chat_name] [-m] [-t]
+
+stdout events (one json object per line, tagged by "type"):
+    hello         {chat_name, temporary, memoryless, auto_new, ctx_size}
+    status        {text}                      dim status line
+    user          {text}                      user message (echo for the tui)
+    undo_user     {}                          drop the last user message (connection lost)
+    phase         {phase}                     thinking/responding/tool, null between turns
+    thinking      {text}                      streamed reasoning delta
+    response      {text}                      streamed content delta
+    tool_start    {name, index}               a tool call started streaming
+    tool_delta    {text, index}               streamed tool-call args chunk
+    tool_note     {text}                      handle_tool_call progress line
+    tool_result   {name, text}                tool output
+    confirm       {id, command, reason, working_dir, timeout}  run_command guard
+    ask_user      {id, question}              ask_user tool
+    progress      {text}                      prompt-processing progress
+    stats         {text}                      pp/tg timings line
+    context       {used, total}               context usage: live during a
+                                              turn (prompt processing + each
+                                              generated token) and after a reply
+    turn_start    {} / turn_end {}            generation busy window
+    done          {}                          chat saved, exiting
+
+stdin commands (one json object per line):
+    {"cmd":"send","text":...}        new user message
+    {"cmd":"confirm","id":...,"answer":...}   guard answer ("y"/"n"/note)
+    {"cmd":"answer","id":...,"text":...}      ask_user answer
+    {"cmd":"interrupt"}              cancel the generation (esc)
+    {"cmd":"quit"}                   save + exit (ctrl-c); stdin EOF also quits
+"""
+
+import json
+import queue
+import sys
+import threading
+import time
+
+from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
+
+import localhost
+from localhost import client, format_usage, build_tools
+from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
+                   next_chat_name)
+
+
+class QuitRequested(Exception):
+    """Raised out of a blocking callback when the tui asks to quit."""
+
+
+class Backend:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cmds: queue.Queue = queue.Queue()
+        self.interrupt = threading.Event()
+        self.quit = threading.Event()
+        self._id = 0
+
+    def emit(self, **obj):
+        line = json.dumps(obj, ensure_ascii=False)
+        with self.lock:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+
+    def next_id(self):
+        self._id += 1
+        return self._id
+
+    # --- callbacks handed to handle_tool_call ---
+
+    def confirm(self, command, reason, working_dir, timeout):
+        cid = self.next_id()
+        self.emit(type="confirm", id=cid, command=command, reason=reason,
+                  working_dir=working_dir, timeout=timeout)
+        return self._wait(cid)
+
+    def ask(self, question):
+        cid = self.next_id()
+        self.emit(type="ask_user", id=cid, question=question)
+        answer = self._wait(cid)
+        return answer if answer.strip() else "[NO ANSWER]"
+
+    def notify(self, text):
+        self.emit(type="tool_note", text=text)
+
+    def _wait(self, cid):
+        """Block until the response tagged `cid` arrives; other commands
+        queue up untouched for the main loop. Queued responses take
+        priority over a pending quit (piped-stdin testing sends the
+        answer before stdin's EOF sets the quit flag)."""
+        while True:
+            try:
+                msg = self.cmds.get(timeout=0.2)
+            except queue.Empty:
+                if self.quit.is_set():
+                    raise QuitRequested
+                continue
+            if msg.get("cmd") in ("confirm", "answer") and msg.get("id") == cid:
+                return msg.get("answer", msg.get("text", "")) or ""
+            if msg.get("cmd") == "quit":
+                raise QuitRequested
+            self.cmds.put(msg)
+
+    def reader(self):
+        """Read command lines from stdin on a background thread."""
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("cmd") == "interrupt":
+                self.interrupt.set()
+                continue
+            if msg.get("cmd") == "quit":
+                self.quit.set()
+            self.cmds.put(msg)
+        # stdin closed: treat as quit so the loop can save and exit
+        self.quit.set()
+        self.cmds.put({"cmd": "quit"})
+
+
+def run(parsed) -> int:
+    b = Backend()
+    chat_name = parsed.chat_name
+    memoryless = parsed.memoryless
+    temporary = parsed.temporary
+    auto_new = chat_name is None
+    if auto_new:
+        chat_name = next_chat_name()
+
+    tools, system_content = build_tools(memoryless)
+    messages = [{"role": "system", "content": system_content}]
+    last_ctx_total = None
+
+    b.emit(type="hello", chat_name=chat_name, temporary=temporary,
+           memoryless=memoryless, auto_new=auto_new,
+           ctx_size=localhost.CONTEXT_SIZE)
+    if memoryless:
+        b.emit(type="status", text="memoryless mode: memory tools disabled")
+    if auto_new and not temporary:
+        b.emit(type="status", text=f"new chat '{chat_name}', will be saved on exit")
+
+    if not auto_new:
+        loaded = load_chat(chat_name)
+        if loaded is not None:
+            saved, last_ctx_total = loaded
+            messages.extend(saved)
+            b.emit(type="status",
+                   text=f"resumed chat '{chat_name}' with {len(saved)} saved messages")
+            if last_ctx_total is not None:
+                b.emit(type="context", used=last_ctx_total, total=localhost.CONTEXT_SIZE)
+        else:
+            b.emit(type="status",
+                   text=f"no chat named '{chat_name}' found, starting a new one")
+
+    threading.Thread(target=b.reader, daemon=True).start()
+
+    try:
+        while True:
+            cmd = b.cmds.get()  # blocks until the next command arrives
+            while cmd.get("cmd") == "interrupt":
+                cmd = b.cmds.get()
+            if cmd.get("cmd") == "quit":
+                break
+            user_text = (cmd.get("text") or "").strip()
+            if not user_text:
+                continue
+            if user_text.lower() in {"quit", "exit"}:
+                break
+            b.emit(type="user", text=user_text)
+            b.emit(type="turn_start")
+            messages.append({"role": "user", "content": user_text})
+            ctx_total = _generate(b, messages, tools)
+            if ctx_total is not None:
+                last_ctx_total = ctx_total
+            b.emit(type="turn_end")
+    except QuitRequested:
+        pass
+    finally:
+        if temporary:
+            b.emit(type="status", text="temporary chat, not saved")
+        elif chat_name:
+            path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
+            b.emit(type="status", text=f"saved chat '{chat_name}' to {path}")
+        b.emit(type="done")
+    return 0
+
+
+def _generate(b: Backend, messages, tools):
+    """One user turn: stream, run tools, loop until the model replies
+    without tool calls (or the user interrupts). Returns the latest
+    prompt_progress total (context usage) or None. Mirrors the inner loop
+    of localhost.py's CLI mode, with events instead of prints."""
+    ctx_total = None
+    connection_lost = False
+
+    while True:
+        timings = None
+        try:
+            with client.chat.completions.stream(
+                model="local",
+                messages=messages,
+                tools=tools,
+                stream_options={"include_usage": True},
+                extra_body={"return_progress": True,
+                            "timings_per_token": True},
+            ) as stream:
+                phase = None
+                last_prog = 0.0
+                last_ctx = 0.0
+                tool_seen: set[int] = set()
+                first = True
+                final = None
+                interrupted = False
+                try:
+                    for event in stream:
+                        if b.interrupt.is_set():
+                            interrupted = True
+                            final = stream.current_completion_snapshot
+                            break
+                        if event.type == "chunk":
+                            chunk = event.chunk
+                            extra = getattr(chunk, "model_extra", None) or {}
+
+                            # prompt_progress chunk (return_progress=True)
+                            pp = extra.get("prompt_progress")
+                            if pp:
+                                total = pp.get("total", 0)
+                                if total:
+                                    ctx_total = total
+                                    now = time.time()
+                                    if now - last_prog > 0.1:
+                                        last_prog = now
+                                        b.emit(type="progress",
+                                               text=f"{pp.get('processed', 0) / total:.2f}, "
+                                                    f"{format_usage(total)}")
+                                        # keep the footer's ctx counter live
+                                        # while the prompt is processed
+                                        b.emit(type="context",
+                                               used=total,
+                                               total=localhost.CONTEXT_SIZE)
+                                continue
+
+                            first = False
+
+                            chunk_timings = getattr(chunk, "timings", None) or extra.get("timings")
+                            if chunk_timings:
+                                timings = chunk_timings
+                                # live ctx while generating: prompt size plus
+                                # the tokens decoded so far (throttled)
+                                n_gen = chunk_timings.get("predicted_n")
+                                if ctx_total is not None and n_gen:
+                                    now = time.time()
+                                    if now - last_ctx > 0.25:
+                                        last_ctx = now
+                                        b.emit(type="context",
+                                               used=ctx_total + n_gen,
+                                               total=localhost.CONTEXT_SIZE)
+
+                            if chunk.choices:
+                                delta = chunk.choices[0].delta
+
+                                reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                                if reasoning:
+                                    if phase != "thinking":
+                                        phase = "thinking"
+                                        b.emit(type="phase", phase=phase)
+                                    b.emit(type="thinking", text=reasoning)
+                                    continue
+
+                                if delta.tool_calls:
+                                    if phase != "tool":
+                                        phase = "tool"
+                                        b.emit(type="phase", phase=phase)
+                                    for tc in delta.tool_calls:
+                                        key = tc.index if tc.index is not None else 0
+                                        if key not in tool_seen and tc.function and tc.function.name:
+                                            tool_seen.add(key)
+                                            b.emit(type="tool_start",
+                                                   name=tc.function.name,
+                                                   index=key)
+                                        if tc.function and tc.function.arguments:
+                                            # index matters: parallel calls
+                                            # interleave their arg deltas
+                                            b.emit(type="tool_delta",
+                                                   text=tc.function.arguments,
+                                                   index=key)
+                                    continue
+
+                        if event.type == "content.delta" and event.delta:
+                            if phase != "responding":
+                                phase = "responding"
+                                b.emit(type="phase", phase=phase)
+                            b.emit(type="response", text=event.delta)
+                except LengthFinishReasonError:
+                    # context/token limit hit mid-response; keep what was generated
+                    final = stream.current_completion_snapshot
+                    b.emit(type="status", text="length limit reached, using partial response")
+
+                b.interrupt.clear()
+                if final is None:
+                    final = stream.get_final_completion()
+
+        except BadRequestError as exc:
+            # prompt exceeded the context window; trim oldest and retry
+            trimmed = handle_overflow(messages, exc)
+            if trimmed is None:
+                raise
+            needed, avail = trimmed
+            b.emit(type="status",
+                   text=f"context overflow: {needed} > {avail} tokens, dropping oldest messages")
+            continue
+        except APIConnectionError:
+            # llama-server isn't running; drop the user message so a resend
+            # doesn't duplicate it, and bail out to re-prompt
+            messages.pop()
+            base = str(client.base_url).rstrip("/").removesuffix("/v1")
+            b.emit(type="status",
+                   text=f"llama-server not reachable at {base} — start it, then send your message again")
+            b.emit(type="undo_user")
+            connection_lost = True
+            break
+        if connection_lost:
+            return ctx_total
+
+        msg = final.choices[0].message
+
+        # the SDK's stream accumulator concatenates role deltas, and
+        # llama-server sends a role delta on every progress partial
+        if msg.role and msg.role != "assistant" and msg.role.startswith("assistant"):
+            msg.role = "assistant"
+
+        # a cancelled generation can leave broken tool-call args; drop those
+        broken_args = False
+        for call in msg.tool_calls or []:
+            try:
+                json.loads(call.function.arguments or "{}")
+            except json.JSONDecodeError:
+                broken_args = True
+                break
+        keep_msg = bool(msg.content) or (msg.tool_calls and not broken_args)
+        if not interrupted or keep_msg:
+            messages.append(msg)
+        # interrupted with nothing generated -> drop the empty partial entirely
+
+        # the final context update should include what was just generated,
+        # matching the live counter shown during the generation
+        gen_tokens = 0
+        usage = getattr(final, "usage", None)
+        if usage is not None and getattr(usage, "completion_tokens", None):
+            gen_tokens = usage.completion_tokens
+
+        if timings:
+            # compact: the tui shows this in the footer, so no detail dumps
+            pp_tps = timings.get("prompt_per_second")
+            tg_tps = timings.get("predicted_per_second")
+            pp_str = f"pp: {pp_tps:.1f} t/s" if pp_tps is not None else "pp: n/a"
+            tg_str = f"tg: {tg_tps:.1f} t/s" if tg_tps is not None else "tg: n/a"
+            b.emit(type="stats", text=f"{pp_str} | {tg_str}")
+
+        if interrupted:
+            messages.append({"role": "user",
+                             "content": "[interrupted the generation]"})
+            b.emit(type="user", text="[interrupted the generation]")
+            if ctx_total:
+                b.emit(type="context", used=ctx_total + gen_tokens,
+                       total=localhost.CONTEXT_SIZE)
+            return ctx_total
+
+        if not msg.tool_calls:
+            if ctx_total:
+                b.emit(type="context", used=ctx_total + gen_tokens,
+                       total=localhost.CONTEXT_SIZE)
+            return ctx_total
+
+        for call in msg.tool_calls:
+            output = handle_tool_call(call, confirm=b.confirm, ask=b.ask,
+                                      notify=b.notify)
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": output,
+            })
+            b.emit(type="tool_result", name=call.function.name, text=output)
+        # loop back around to stream the next assistant message

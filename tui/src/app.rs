@@ -1,0 +1,584 @@
+//! Application state: the transcript, the composer, and everything that
+//! moves backend events into them.
+
+use crate::backend::{Backend, Event};
+
+/// One tool call inside a (possibly bundled) tool group.
+pub struct ToolCall {
+    pub args: String,
+    pub result: Option<String>,
+    /// cancelled without a result (turn ended mid-call); it will never
+    /// receive one, so later results don't get misattributed to it
+    pub closed: bool,
+    /// stream index from the backend, for attributing interleaved
+    /// parallel-call arg deltas; None = unknown (FIFO fallback)
+    pub idx: Option<usize>,
+}
+
+pub enum ItemKind {
+    /// dim bracketed status line: "[resumed chat ...]"
+    Status(String),
+    User(String),
+    Assistant(String),
+    Thinking { text: String, expanded: bool, done: bool },
+    /// Back-to-back calls of the same tool bundle into one group
+    /// ("ran 5 commands"); `done` = no call is open anymore.
+    Tool {
+        name: String,
+        calls: Vec<ToolCall>,
+        expanded: bool,
+        done: bool,
+    },
+}
+
+pub struct Item {
+    pub kind: ItemKind,
+}
+
+
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum ComposerMode {
+    Chat,
+    Confirm(u64),
+    Ask(u64),
+}
+
+pub struct App {
+    pub backend: Backend,
+    pub items: Vec<Item>,
+
+    // composer
+    pub lines: Vec<String>,
+    pub cl: usize,
+    pub cc: usize,
+    pub mode: ComposerMode,
+    pub confirm_info: Option<String>,
+    pub ask_info: Option<String>,
+
+    // ui state
+    pub focus_transcript: bool,
+    pub selected: usize,
+    pub scroll: usize,
+    pub follow: bool,
+    pub busy: bool,
+    pub phase: Option<String>,
+    pub progress: Option<String>,
+    pub ctx: Option<(u64, u64)>,
+    pub chat_name: String,
+    /// last turn's "pp: … | tg: …" line, shown in the footer
+    pub last_stats: Option<String>,
+    pub done: bool,
+    pub quit_sent: bool,
+    // cached from the last render, used by scroll/selection math
+    pub total_lines: usize,
+    pub view_h: usize,
+    pub view_w: usize,
+    /// frame counter for the spinner animation
+    pub tick: u64,
+}
+
+fn byte_idx(line: &str, cc: usize) -> usize {
+    line.char_indices().nth(cc).map(|(i, _)| i).unwrap_or(line.len())
+}
+
+impl App {
+    pub fn new(backend: Backend) -> App {
+        App {
+            backend,
+            items: Vec::new(),
+            lines: vec![String::new()],
+            cl: 0,
+            cc: 0,
+            mode: ComposerMode::Chat,
+            confirm_info: None,
+            ask_info: None,
+            focus_transcript: false,
+            selected: 0,
+            scroll: 0,
+            follow: true,
+            busy: false,
+            phase: None,
+            progress: None,
+            ctx: None,
+            chat_name: String::new(),
+            last_stats: None,
+            done: false,
+            quit_sent: false,
+            total_lines: 0,
+            view_h: 0,
+            view_w: 80,
+            tick: 0,
+        }
+    }
+
+    // --- transcript ---
+
+    fn push(&mut self, item: Item) {
+        self.items.push(item);
+        self.clamp_selection();
+    }
+
+    fn clamp_selection(&mut self) {
+        if self.items.is_empty() {
+            self.selected = 0;
+        } else if self.selected >= self.items.len() {
+            self.selected = self.items.len() - 1;
+        }
+    }
+
+    /// Items you can actually expand/collapse — k/j navigation and
+    /// enter only make sense on these.
+    fn is_toggleable(item: &Item) -> bool {
+        matches!(item.kind, ItemKind::Thinking { .. } | ItemKind::Tool { .. })
+    }
+
+    /// Move selection to the previous toggleable item (k).
+    pub fn select_prev(&mut self) {
+        for i in (0..self.selected).rev() {
+            if Self::is_toggleable(&self.items[i]) {
+                self.selected = i;
+                break;
+            }
+        }
+        self.reveal_selected();
+    }
+
+    /// Move selection to the next toggleable item (j).
+    pub fn select_next(&mut self) {
+        for i in self.selected + 1..self.items.len() {
+            if Self::is_toggleable(&self.items[i]) {
+                self.selected = i;
+                break;
+            }
+        }
+        self.reveal_selected();
+    }
+
+    pub fn toggle_selected(&mut self) {
+        let Some(item) = self.items.get_mut(self.selected) else { return };
+        match &mut item.kind {
+            ItemKind::Thinking { expanded, .. } => *expanded = !*expanded,
+            ItemKind::Tool { expanded, .. } => *expanded = !*expanded,
+            _ => {}
+        }
+    }
+
+    pub fn expand_all(&mut self, expand: bool) {
+        for item in &mut self.items {
+            match &mut item.kind {
+                ItemKind::Thinking { expanded, .. } => *expanded = expand,
+                ItemKind::Tool { expanded, .. } => *expanded = expand,
+                _ => {}
+            }
+        }
+    }
+
+    // --- scrolling ---
+
+    pub fn max_scroll(&self) -> usize {
+        self.total_lines.saturating_sub(self.view_h)
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max = self.max_scroll() as isize;
+        let next = (self.scroll as isize + delta).clamp(0, max);
+        self.scroll = next as usize;
+        self.follow = self.scroll >= self.max_scroll();
+    }
+
+    pub fn scroll_to(&mut self, top: bool) {
+        self.scroll = if top { 0 } else { self.max_scroll() };
+        self.follow = !top;
+    }
+
+    /// Keep the selected item visible after up/down navigation.
+    pub fn reveal_selected(&mut self) {
+        let width = self.view_w;
+        let mut line = 0usize;
+        for (idx, item) in self.items.iter().enumerate() {
+            if idx == self.selected {
+                break;
+            }
+            // item_height already includes the trailing blank separator
+            line += crate::render::item_height(item, width);
+        }
+        let h = self.view_h.max(1);
+        if line < self.scroll {
+            self.scroll = line;
+        } else if line + 1 > self.scroll + h {
+            self.scroll = line + 1 - h;
+        }
+        self.follow = self.scroll >= self.max_scroll();
+    }
+
+
+
+    // --- backend commands ---
+
+    pub fn request_quit(&mut self) {
+        if self.quit_sent {
+            return;
+        }
+        self.quit_sent = true;
+        self.backend.send(serde_json::json!({"cmd": "quit"}));
+    }
+
+    pub fn interrupt(&mut self) {
+        self.backend.send(serde_json::json!({"cmd": "interrupt"}));
+    }
+
+    pub fn submit(&mut self) {
+        let text = self.composer_text();
+        match self.mode {
+            ComposerMode::Chat => {
+                if text.trim().is_empty() {
+                    self.clear_composer();
+                    return;
+                }
+                self.backend.send(serde_json::json!({"cmd": "send", "text": text}));
+                self.clear_composer();
+            }
+            ComposerMode::Confirm(id) => {
+                self.backend
+                    .send(serde_json::json!({"cmd": "confirm", "id": id, "answer": text}));
+                self.mode = ComposerMode::Chat;
+                self.confirm_info = None;
+                self.clear_composer();
+            }
+            ComposerMode::Ask(id) => {
+                self.backend
+                    .send(serde_json::json!({"cmd": "answer", "id": id, "text": text}));
+                self.mode = ComposerMode::Chat;
+                self.ask_info = None;
+                self.clear_composer();
+            }
+        }
+    }
+
+    // --- composer editing ---
+
+    pub fn composer_text(&self) -> String {
+        self.lines.join("\n")
+    }
+
+    pub fn clear_composer(&mut self) {
+        self.lines = vec![String::new()];
+        self.cl = 0;
+        self.cc = 0;
+    }
+
+    pub fn insert_str(&mut self, s: &str) {
+        let parts: Vec<&str> = s.split('\n').collect();
+        if parts.len() == 1 {
+            let line = &mut self.lines[self.cl];
+            let idx = byte_idx(line, self.cc);
+            line.insert_str(idx, parts[0]);
+            self.cc += parts[0].chars().count();
+            return;
+        }
+        // multi-line insert (paste): split the current line at the cursor
+        let cur = self.lines[self.cl].clone();
+        let bi = byte_idx(&cur, self.cc);
+        let (head, tail) = cur.split_at(bi);
+        let mut new_lines = vec![format!("{head}{}", parts[0])];
+        for p in &parts[1..parts.len() - 1] {
+            new_lines.push((*p).to_string());
+        }
+        let last = parts[parts.len() - 1];
+        new_lines.push(format!("{last}{tail}"));
+        self.lines.splice(self.cl..self.cl + 1, new_lines);
+        self.cl += parts.len() - 1;
+        self.cc = last.chars().count();
+    }
+
+    pub fn newline(&mut self) {
+        let cur = std::mem::take(&mut self.lines[self.cl]);
+        let bi = byte_idx(&cur, self.cc);
+        let (head, tail) = cur.split_at(bi);
+        self.lines[self.cl] = head.to_string();
+        self.lines.insert(self.cl + 1, tail.to_string());
+        self.cl += 1;
+        self.cc = 0;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cc > 0 {
+            let line = &mut self.lines[self.cl];
+            let bi = byte_idx(line, self.cc);
+            let prev = line[..bi].char_indices().next_back().map(|(i, _)| i).unwrap_or(0);
+            line.replace_range(prev..bi, "");
+            self.cc -= 1;
+        } else if self.cl > 0 {
+            self.cl -= 1;
+            self.cc = self.lines[self.cl].chars().count();
+            let next = self.lines.remove(self.cl + 1);
+            self.lines[self.cl].push_str(&next);
+        }
+    }
+
+    pub fn delete_forward(&mut self) {
+        let line = self.lines[self.cl].clone();
+        if self.cc < line.chars().count() {
+            let bi = byte_idx(&line, self.cc);
+            let (_, c) = line[bi..].char_indices().next().expect("cc < len");
+            self.lines[self.cl].replace_range(bi..bi + c.len_utf8(), "");
+        } else if self.cl + 1 < self.lines.len() {
+            let next = self.lines.remove(self.cl + 1);
+            self.lines[self.cl].push_str(&next);
+        }
+    }
+
+    fn line_len(&self) -> usize {
+        self.lines[self.cl].chars().count()
+    }
+
+    pub fn move_left(&mut self) {
+        if self.cc > 0 {
+            self.cc -= 1;
+        } else if self.cl > 0 {
+            self.cl -= 1;
+            self.cc = self.line_len();
+        }
+    }
+
+    pub fn move_right(&mut self) {
+        if self.cc < self.line_len() {
+            self.cc += 1;
+        } else if self.cl + 1 < self.lines.len() {
+            self.cl += 1;
+            self.cc = 0;
+        }
+    }
+
+    pub fn move_up(&mut self) {
+        if self.cl > 0 {
+            self.cl -= 1;
+            self.cc = self.cc.min(self.line_len());
+        }
+    }
+
+    pub fn move_down(&mut self) {
+        if self.cl + 1 < self.lines.len() {
+            self.cl += 1;
+            self.cc = self.cc.min(self.line_len());
+        }
+    }
+
+    pub fn toggle_focus(&mut self) {
+        self.focus_transcript = !self.focus_transcript;
+        if self.focus_transcript {
+            self.clamp_selection();
+            // snap the selection onto a toggleable item if it sits on one
+            if let Some(it) = self.items.get(self.selected) {
+                if !Self::is_toggleable(it) {
+                    let target = (self.selected..self.items.len())
+                        .chain((0..self.selected).rev())
+                        .find(|i| Self::is_toggleable(&self.items[*i]));
+                    if let Some(t) = target {
+                        self.selected = t;
+                    }
+                }
+            }
+            self.reveal_selected();
+        }
+    }
+
+    // --- backend events ---
+
+    pub fn apply(&mut self, ev: Event) {
+        match ev {
+            Event::Hello { chat_name } => self.chat_name = chat_name,
+            Event::Status { text } => self.push(Item { kind: ItemKind::Status(text) }),
+            Event::User { text } => self.push(Item { kind: ItemKind::User(text) }),
+            Event::UndoUser => {
+                if matches!(self.items.last().map(|i| &i.kind), Some(ItemKind::User(_))) {
+                    self.items.pop();
+                    self.clamp_selection();
+                }
+            }
+            Event::Phase { phase } => {
+                if phase.is_some() {
+                    self.progress = None;
+                }
+                // collapse a live thinking block when its phase ends
+                if phase.as_deref() != Some("thinking") {
+                    if let Some(it) = self.items.last_mut() {
+                        if let ItemKind::Thinking { expanded, done, .. } = &mut it.kind {
+                            *expanded = false;
+                            *done = true;
+                        }
+                    }
+                }
+                self.phase = phase;
+            }
+            Event::Thinking { text } => {
+                let mut opened = false;
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Thinking { text: t, expanded, done } = &mut it.kind {
+                        if !*done {
+                            t.push_str(&text);
+                            *expanded = true;
+                            opened = true;
+                        }
+                    }
+                }
+                if !opened {
+                    self.push(Item {
+                        kind: ItemKind::Thinking { text, expanded: true, done: false },
+                    });
+                }
+            }
+            Event::Response { text } => {
+                let mut opened = false;
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Assistant(t) = &mut it.kind {
+                        t.push_str(&text);
+                        opened = true;
+                    }
+                }
+                if !opened {
+                    self.push(Item { kind: ItemKind::Assistant(text) });
+                }
+            }
+            Event::ToolStart { name, index } => {
+                // bundle: a call of the same tool right after another one
+                // joins the last group instead of starting a new item
+                let mut merged = false;
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Tool { name: ln, calls, expanded, done } = &mut it.kind {
+                        if ln == &name {
+                            calls.push(ToolCall { args: String::new(), result: None, closed: false, idx: index });
+                            *expanded = true;
+                            *done = false;
+                            merged = true;
+                        }
+                    }
+                }
+                if !merged {
+                    self.push(Item {
+                        kind: ItemKind::Tool {
+                            name,
+                            calls: vec![ToolCall { args: String::new(), result: None, closed: false, idx: index }],
+                            expanded: true,
+                            done: false,
+                        },
+                    });
+                }
+            }
+            Event::ToolDelta { text, index } => {
+                let mut opened = false;
+                if let Some(it) = self.items.last_mut() {
+                    if let ItemKind::Tool { calls, done: false, .. } = &mut it.kind {
+                        // parallel calls interleave their arg deltas, so
+                        // attribute by stream index; FIFO first-open is
+                        // only the fallback when the index is unknown
+                        // or its call already has a result
+                        let mut target = index.and_then(|i| {
+                            calls
+                                .iter_mut()
+                                .find(|c| c.idx == Some(i) && c.result.is_none() && !c.closed)
+                        });
+                        if target.is_none() {
+                            target = calls
+                                .iter_mut()
+                                .find(|c| c.result.is_none() && !c.closed);
+                        }
+                        if let Some(c) = target {
+                            c.args.push_str(&text);
+                            opened = true;
+                        }
+                    }
+                }
+                if !opened {
+                    self.push(Item {
+                        kind: ItemKind::Tool {
+                            name: "?".into(),
+                            calls: vec![ToolCall { args: text, result: None, closed: false, idx: index }],
+                            expanded: true,
+                            done: false,
+                        },
+                    });
+                }
+            }
+            // progress notes ("searching: …" etc) are hidden now — the
+            // footer spinner/phase already conveys progress
+            Event::ToolNote { .. } => {}
+            Event::ToolResult { name, text } => {
+                let mut opened = false;
+                'fill: for it in self.items.iter_mut() {
+                    if let ItemKind::Tool { calls, done, expanded, .. } = &mut it.kind {
+                        for c in calls.iter_mut() {
+                            if c.result.is_none() && !c.closed {
+                                c.result = Some(text.clone());
+                                // group is done once no call is open anymore
+                                *done = calls.iter().all(|c| c.result.is_some() || c.closed);
+                                *expanded = false; // codex-style: collapse on completion
+                                opened = true;
+                                break 'fill;
+                            }
+                        }
+                    }
+                }
+                if !opened {
+                    self.push(Item {
+                        kind: ItemKind::Tool {
+                            name,
+                            calls: vec![ToolCall { args: String::new(), result: Some(text), closed: false, idx: None }],
+                            expanded: false,
+                            done: true,
+                        },
+                    });
+                }
+            }
+            Event::Confirm { id, command, reason, working_dir, timeout } => {
+                let wd = working_dir.unwrap_or_else(|| "current dir".into());
+                let mut banner = command;
+                if !reason.is_empty() {
+                    banner.push_str(&format!("  ({reason})"));
+                }
+                banner.push_str(&format!("  [{wd} | {timeout}s]"));
+                self.mode = ComposerMode::Confirm(id);
+                self.confirm_info = Some(banner);
+                self.ask_info = None;
+                self.clear_composer();
+                self.focus_transcript = false;
+            }
+            Event::AskUser { id, question } => {
+                self.mode = ComposerMode::Ask(id);
+                self.ask_info = Some(question);
+                self.confirm_info = None;
+                self.clear_composer();
+                self.focus_transcript = false;
+            }
+            Event::Progress { text } => self.progress = Some(text),
+            Event::Stats { text } => self.last_stats = Some(text),
+            Event::Context { used, total } => self.ctx = Some((used, total)),
+            Event::TurnStart => {
+                self.busy = true;
+                self.progress = None;
+            }
+            Event::TurnEnd => {
+                self.busy = false;
+                self.phase = None;
+                self.progress = None;
+                // tools that never got a result were cancelled mid-stream
+                for it in &mut self.items {
+                    if let ItemKind::Tool { done, calls, .. } = &mut it.kind {
+                        for c in calls.iter_mut() {
+                            if c.result.is_none() {
+                                c.closed = true;
+                            }
+                        }
+                        *done = true;
+                    }
+                    if let ItemKind::Thinking { done, .. } = &mut it.kind {
+                        *done = true;
+                    }
+                }
+            }
+            Event::Done => self.done = true,
+            Event::Unknown => {}
+        }
+    }
+}

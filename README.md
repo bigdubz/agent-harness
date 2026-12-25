@@ -3,6 +3,7 @@
 A local agent runtime: a streaming CLI chat loop that talks to a llama-server
 model (OpenAI-compatible API) and lets it use tools — memory files, the web,
 the shell, file edits, discord, and asking the user questions mid-turn.
+Plus `chatui`, a ratatui TUI frontend for the same runtime.
 
 No frameworks, no langchain. Just the `openai` SDK + stdlib.
 
@@ -20,6 +21,12 @@ No frameworks, no langchain. Just the `openai` SDK + stdlib.
 - `tool_schemas.py` — the `TOOLS` list, tool JSON schemas sent to the model.
 - `style.py` — tiny ANSI helpers + an incremental markdown formatter for the
   stream output.
+- `jsonchat.py` — the JSON-events backend: same chat loop as the CLI, but
+  newline-delimited JSON over stdio instead of terminal output. `localhost.py
+  --json-events` runs it. The protocol is documented in its docstring.
+- `tui/` — `chatui`, the ratatui frontend. Spawns `localhost.py --json-events`
+  as a child process and renders the event stream: collapsible thinking /
+  tool-call sections, a composer, confirm/ask prompts, and a status footer.
 
 All paths (chats dir, search script, memory file) anchor on `__file__`, so the
 repo is relocatable.
@@ -71,6 +78,37 @@ quits. `ctrl-C` exits, enter during generation interrupts it.
 There's also a `~/bin/chat` wrapper on my machine that runs the venv's
 python from anywhere.
 
+### chatui (TUI)
+
+```bash
+cd tui && cargo build --release   # produces tui/target/release/chatui
+```
+
+Run it with the same args as the CLI (`chatui`, `chatui my-chat`, `-m`, `-t`).
+A `~/bin/chatui` wrapper on my machine execs the release binary from anywhere.
+Keybindings (codex-style):
+
+| key | action |
+|---|---|
+| enter | send |
+| ctrl+g / shift+enter | newline |
+| ctrl+u | clear composer |
+| tab | toggle composer / transcript focus |
+| ↑ ↓ (transcript) | select item |
+| enter (transcript) | expand / collapse the selected item |
+| + / - (transcript) | expand / collapse all |
+| home / end / pgup / pgdn | scroll |
+| esc | interrupt generation (or submit an empty confirm/answer) |
+| ctrl+c | quit (saves the chat) |
+| mouse wheel | scroll |
+
+Back-to-back calls of the same tool bundle into one group ("ran 5 commands",
+"running a command" while the next streams); expanding a group shows each
+call's args and result. The footer's ctx counter updates live while the
+model processes the prompt and generates.
+
+`CHATUI_DEBUG=1` inherits the python child's stderr for debugging.
+
 ## files in the repo
 
 ```
@@ -86,6 +124,8 @@ do_search.py     ddgs search script (subprocess of web.py)
 send_to.py       discord DM via REST
 ask_user.py      mid-turn user question
 style.py         ANSI + stream markdown formatting
+jsonchat.py      JSON-events backend for chatui
+tui/             chatui — ratatui TUI frontend (cargo crate)
 memory.md        the agent's persistent memory (gitignored)
 chats/           saved chats (gitignored)
 ```

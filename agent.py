@@ -40,22 +40,24 @@ def _stdin_confirm(command, reason, working_dir, timeout) -> str:
         return "n"
 
 
-def handle_tool_call(call, confirm=None, ask=None) -> str:
+def handle_tool_call(call, confirm=None, ask=None, notify=None) -> str:
     """Execute one tool call and return the output string.
 
     confirm/ask replace the stdin prompts for the run_command guard and
     ask_user; defaults read stdin, which is right for the CLI.
+    notify replaces the "[...]" progress prints; defaults print them.
     """
     if confirm is None:
         confirm = _stdin_confirm
     if ask is None:
         ask = ask_user.ask_user
+    say = notify if notify is not None else (lambda t: print(f"  [{t}]"))
 
     args = json.loads(call.function.arguments)
 
     if call.function.name == "web_search":
         query = args.get("query", "")
-        print(f"  [searching: {query}]")
+        say(f"searching: {query}")
         return web.run_search_file(query)
 
     elif call.function.name == "fetch_source":
@@ -63,11 +65,11 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
         max_chars = int(args.get("max_chars", 12000))
         offset = int(args.get("offset", 0))
         raw_html = bool(args.get("raw_html", False))
-        print(f"  [fetching: {url}]")
+        say(f"fetching: {url}")
         return web.fetch_source(url, max_chars=max_chars, offset=offset, raw_html=raw_html)
 
     elif call.function.name == "read_memory":
-        print(f"  [reading memory]")
+        say("reading memory")
         try:
             res = read_memory.read_memory(
                 section=args.get("section"),
@@ -87,7 +89,7 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
             return json.dumps({"ok": False, "error": str(exc)})
 
     elif call.function.name == "update_memory":
-        print(f"  [updating memory]")
+        say("updating memory")
         try:
             res = memory.update_memory(
                 action=args["action"],
@@ -121,7 +123,8 @@ def handle_tool_call(call, confirm=None, ask=None) -> str:
 
             if answer in {"y", "yes"}:
                 output = run_command.run_command(cmd, wd, timeout)
-                print(f"  [ran a command: {cmd} in {wd} with {timeout}s timeout]")
+                where = f" in {wd}" if wd else ""
+                say(f"ran a command: {cmd}{where} with {timeout}s timeout")
             else:
                 note = "" if answer in {"n", "no"} else answer
                 output = "[REJECTED by user] The command was not run."

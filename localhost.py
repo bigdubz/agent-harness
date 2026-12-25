@@ -50,6 +50,27 @@ def get_context_size():
 CONTEXT_SIZE = get_context_size()
 
 
+def build_tools(memoryless: bool):
+    """Return (tools, system_content) for a run, memoryless or not."""
+    if memoryless:
+        tools = [t for t in TOOLS
+                 if t["function"]["name"] not in {"read_memory", "update_memory"}]
+        system_content = ("You are Qwen running locally, in a temporary-chat style session: "
+                          "memory tools are disabled for this run, so nothing persists to memory. "
+                          "Call web_search whenever you need up-to-date information. "
+                          "Otherwise answer directly.")
+    else:
+        tools = TOOLS
+        system_content = ("Before your first response, call read_memory with list_sections=true to see the "
+                          "table of contents, then read the sections important for the conversation. "
+                          "about, communication_style and memory_rules are mandatory every time. "
+                          "Read other "
+                          "sections only when the topic calls for it (check toc first, then fetch just "
+                          "that section). Call web_search whenever you need up-to-date information. "
+                          "Otherwise answer directly.")
+    return tools, system_content
+
+
 def format_usage(total: int) -> str:
     """Context-usage string, shared by the progress display, the after-reply
     line, and the on-resume line."""
@@ -112,10 +133,15 @@ if __name__ == "__main__":
                         help="run without memory tools (temporary-chat style)")
     parser.add_argument("-t", "--temporary", action="store_true", default=False,
                         help="don't save the chat on exit")
+    parser.add_argument("--json-events", action="store_true", default=False,
+                        help="speak newline-delimited JSON on stdio (used by the TUI frontend)")
     parsed = parser.parse_args()
     if parsed.temporary and parsed.chat_name:
         parser.error("-t (temporary) cannot be combined with a chat name, "
                      "since a resumed chat would never be saved back")
+    if parsed.json_events:
+        import jsonchat
+        sys.exit(jsonchat.run(parsed))
     chat_name = parsed.chat_name
     memoryless = parsed.memoryless
     temporary = parsed.temporary
@@ -127,21 +153,7 @@ if __name__ == "__main__":
 
     if memoryless:
         print(dim("[memoryless mode: memory tools disabled]"))
-        tools = [t for t in TOOLS
-                 if t["function"]["name"] not in {"read_memory", "update_memory"}]
-        system_content = ("You are Qwen running locally, in a temporary-chat style session: "
-                          "memory tools are disabled for this run, so nothing persists to memory. "
-                          "Call web_search whenever you need up-to-date information. "
-                          "Otherwise answer directly.")
-    else:
-        tools = TOOLS
-        system_content = ("Before your first response, call read_memory with list_sections=true to see the "
-                          "table of contents, then read the sections important for the conversation. "
-                          "about, communication_style and memory_rules are mandatory every time. "
-                          "Read other "
-                          "sections only when the topic calls for it (check toc first, then fetch just "
-                          "that section). Call web_search whenever you need up-to-date information. "
-                          "Otherwise answer directly.")
+    tools, system_content = build_tools(memoryless)
 
     messages = [
         {

@@ -4,3 +4,4 @@ memory.md.bak
 chats/*
 .env
 dev_logs.md
+tui/target/
