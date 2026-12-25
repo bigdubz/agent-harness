@@ -8,6 +8,9 @@ _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$")
 _BULLET_PREFIX_RE = re.compile(r"^\s*[-*+]\s+")
 
+MEMORY_PATH = Path(__file__).resolve().parent / "memory.md"
+MANDATORY_SECTIONS = ("about", "communication_style", "memory_rules")
+
 
 class MemoryReadError(Exception):
     """Raised when reading from the memory file fails."""
@@ -143,6 +146,38 @@ def _extract_toc_entries(sections: list[SectionData]) -> list[str]:
     return entries
 
 
+def ensure_memory_file() -> None:
+    """
+    Create memory.md with the mandatory sections and a toc listing them,
+    if it doesn't exist yet. No-op otherwise.
+    """
+    if MEMORY_PATH.exists():
+        return
+    parts: list[str] = ["## toc", "", "- " + ", ".join(MANDATORY_SECTIONS), ""]
+    for name in MANDATORY_SECTIONS:
+        parts += [f"## {name}", ""]
+    MEMORY_PATH.write_text("\n".join(parts), encoding="utf-8")
+    MEMORY_PATH.chmod(0o600)  # match the existing file's permissions
+
+
+def bootstrap_context() -> str:
+    """
+    Markdown blob for the system prompt: the memory toc followed by the
+    mandatory sections, so the model gets them injected without a tool call.
+    Creates memory.md first if missing.
+    """
+    ensure_memory_file()
+    _, sections = _parse_sections(MEMORY_PATH.read_text(encoding="utf-8"))
+    toc = _extract_toc_entries(sections)
+    mandatory_keys = {name.casefold() for name in MANDATORY_SECTIONS}
+    blocks = [sec.markdown for sec in sections if sec.name.casefold() in mandatory_keys]
+    parts: list[str] = []
+    if toc:
+        parts.append("## memory toc\n\n- " + ", ".join(toc))
+    parts.extend(blocks)
+    return "\n\n".join(parts)
+
+
 def _apply_max_chars(text: str, max_chars: int | None) -> tuple[str, bool]:
     if max_chars is None:
         return text, False
@@ -170,7 +205,8 @@ def read_memory(
     - If section is provided: return that specific '## section_name' block.
     - Otherwise: return the full memory document.
     """
-    path = Path(__file__).resolve().parent / "memory.md"
+    path = MEMORY_PATH
+    ensure_memory_file()
     if not path.exists():
         if list_sections:
             return ReadResult(ok=True, mode="toc", content="", truncated=False, sections=[])

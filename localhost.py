@@ -10,6 +10,7 @@ import sys
 import threading
 import urllib.request
 
+import read_memory
 from agent import (handle_tool_call, handle_overflow,
                    load_chat, save_chat, next_chat_name)
 from tool_schemas import TOOLS
@@ -61,13 +62,14 @@ def build_tools(memoryless: bool):
                           "Otherwise answer directly.")
     else:
         tools = TOOLS
-        system_content = ("Before your first response, call read_memory with list_sections=true to see the "
-                          "table of contents, then read the sections important for the conversation. "
-                          "about, communication_style and memory_rules are mandatory every time. "
-                          "Read other "
-                          "sections only when the topic calls for it (check toc first, then fetch just "
-                          "that section). Call web_search whenever you need up-to-date information. "
-                          "Otherwise answer directly.")
+        system_content = (
+            "Your persistent memory (memory.md) is organized in sections. The table of contents "
+            "and the mandatory sections (about, communication_style, memory_rules) are injected "
+            "below, so you don't need to read them via tools. Read other sections only when the "
+            "topic calls for it: call read_memory with that section name (the toc lists what "
+            "exists). Call web_search whenever you need up-to-date information. Otherwise answer "
+            "directly.\n\n" + read_memory.bootstrap_context()
+        )
     return tools, system_content
 
 
