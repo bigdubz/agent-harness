@@ -133,6 +133,12 @@ def replay_history(b: "Backend", saved: list) -> None:
                 fn = call.get("function") or {}
                 names[call.get("id")] = fn.get("name", "?")
                 b.emit(type="tool_start", name=fn.get("name", "?"), index=i)
+                # replay the args too — the collapsed header's summary and
+                # the expanded details both need them (live mode gets them
+                # via streamed tool_delta chunks)
+                args = fn.get("arguments") or ""
+                if args:
+                    b.emit(type="tool_delta", text=args, index=i)
         elif role == "tool":
             b.emit(type="tool_result",
                    name=names.get(m.get("tool_call_id"), "?"),
