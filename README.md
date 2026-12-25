@@ -49,6 +49,11 @@ commands (`cat`, `grep`, `ls`, read-only git, ...) run silently; anything
 mutating prompts for confirmation. Writes via `sed -i`/redirection count as
 safe, since `edit_file` writes files without prompting either.
 
+Every guard/ask prompt (CLI and chatui) also pings your discord, and in
+chatui a plain DM reply to the ping answers the prompt too — y/n/note,
+whichever of {tui, discord} answers first wins. The poll is stateless
+(`send_to.py`'s `ping()` / `discord_reply()`), no bot process involved.
+
 ## usage
 
 Requires a llama-server (or anything else OpenAI-compatible) on

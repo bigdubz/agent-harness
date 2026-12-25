@@ -40,6 +40,10 @@ stdin commands (one json object per line):
     {"cmd":"answer","id":...,"text":...}      ask_user answer
     {"cmd":"interrupt"}              cancel the generation (esc)
     {"cmd":"quit"}                   save + exit (ctrl-c); stdin EOF also quits
+
+Guard/ask prompts also ping discord (send_to.ping); a discord DM reply to
+the ping answers the prompt too — first of {tui, discord} to answer wins
+(_wait polls the DM history ~1Hz; "answered from discord" status line).
 """
 
 import json
@@ -54,6 +58,7 @@ import localhost
 from localhost import client, format_usage, build_tools
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
                    next_chat_name)
+from send_to import ping, discord_reply
 
 
 class QuitRequested(Exception):
@@ -157,26 +162,40 @@ class Backend:
         cid = self.next_id()
         self.emit(type="confirm", id=cid, command=command, reason=reason,
                   working_dir=working_dir, timeout=timeout)
-        return self._wait(cid)
+        ping_text = f"[run_command] accept?\n{command}"
+        if reason:
+            ping_text += f"\nreason: {reason}"
+        token = ping(ping_text)
+        return self._wait(cid, token)
 
     def ask(self, question):
         cid = self.next_id()
         self.emit(type="ask_user", id=cid, question=question)
-        answer = self._wait(cid)
+        token = ping(f"[question] {question}")
+        answer = self._wait(cid, token)
         return answer if answer.strip() else "[NO ANSWER]"
 
     def notify(self, text):
         self.emit(type="tool_note", text=text)
 
-    def _wait(self, cid):
-        """Block until the response tagged `cid` arrives; other commands
-        queue up untouched for the main loop. Queued responses take
-        priority over a pending quit (piped-stdin testing sends the
+    def _wait(self, cid, prompt_token=None):
+        """Block until the response tagged `cid` arrives — from the tui or,
+        when prompt_token is set, from a discord reply to the prompt ping
+        (first one wins; the other answer is simply never read). Other
+        commands queue up untouched for the main loop. Queued responses
+        take priority over a pending quit (piped-stdin testing sends the
         answer before stdin's EOF sets the quit flag)."""
+        next_discord_check = 0.0
         while True:
             try:
                 msg = self.cmds.get(timeout=0.2)
             except queue.Empty:
+                if prompt_token is not None and time.time() >= next_discord_check:
+                    next_discord_check = time.time() + 1.0
+                    reply = discord_reply(prompt_token)
+                    if reply:
+                        self.emit(type="status", text="answered from discord")
+                        return reply
                 if self.quit.is_set():
                     raise QuitRequested
                 continue

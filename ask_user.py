@@ -4,12 +4,15 @@ Returns the user's answer verbatim as a plain string, or an
 [ERROR]/[NO ANSWER] marker for the agent to handle.
 """
 
+import send_to
+
 
 def ask_user(question) -> str:
     """Ask the user a question on stdin and return their answer."""
     if not question or not str(question).strip():
         return "[ERROR] No question provided."
 
+    send_to.ping(f"[question] {str(question).strip()}")
     print(f"  [question] {str(question).strip()}")
     try:
         answer = input("  Your answer: ").strip()

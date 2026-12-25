@@ -67,6 +67,10 @@ def _condense_section(md, budget=400):
 
 def _stdin_confirm(command, reason, working_dir, timeout) -> str:
     """Default run_command guard: prompt on stdin, return the answer lowercased."""
+    ping_text = f"[run_command] accept?\n{command}"
+    if reason:
+        ping_text += f"\nreason: {reason}"
+    send_to.ping(ping_text)
     print(f"\n  [run_command] {command}")
     if reason:
         print(f"  reason: {reason}")
