@@ -75,8 +75,10 @@ back), so that's a parser error.
 In the chat: type a message and send with an empty line; first empty line
 quits. `ctrl-C` exits, enter during generation interrupts it.
 
-There's also a `~/bin/chat` wrapper on my machine that runs the venv's
-python from anywhere.
+There's also a `~/bin/chat` wrapper that runs the venv's python from
+anywhere, plus `~/bin/lastmsg` — prints the last N messages of a chat
+(`lastmsg [chat] [n]`, digits = count, non-digits = chat name; no name =
+the most recently saved chat).
 
 ### chatui (TUI)
 
@@ -85,7 +87,7 @@ cd tui && cargo build --release   # produces tui/target/release/chatui
 ```
 
 Run it with the same args as the CLI (`chatui`, `chatui my-chat`, `-m`, `-t`).
-A `~/bin/chatui` wrapper on my machine execs the release binary from anywhere.
+A `~/bin/chatui` wrapper execs the release binary from anywhere.
 Keybindings (codex-style):
 
 | key | action |
@@ -106,6 +108,12 @@ Back-to-back calls of the same tool bundle into one group ("ran 5 commands",
 "running a command" while the next streams); expanding a group shows each
 call's args and result. The footer's ctx counter updates live while the
 model processes the prompt and generates.
+
+Resuming a named chat replays its transcript tail: the last 10 "raw
+responses" (your messages and the model's replies with actual content),
+along with the reasoning and tool calls belonging to them. Reasoning and
+tool calls don't count toward the 10; the model still receives the full
+history either way.
 
 `CHATUI_DEBUG=1` inherits the python child's stderr for debugging.
 
