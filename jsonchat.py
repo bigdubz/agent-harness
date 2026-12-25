@@ -26,6 +26,8 @@ stdout events (one json object per line, tagged by "type"):
                                               generated token) and after a reply
     turn_start    {} / turn_end {}            generation busy window
     done          {}                          chat saved, exiting
+    resolved      {id}                        prompt answered outside the tui
+                                              (discord reply); composer back to Chat
 
 On resume, the last RAW_RESPONSE_LIMIT "raw responses" (user messages and
 assistant messages with actual content) are replayed through the same
@@ -195,6 +197,7 @@ class Backend:
                     reply = discord_reply(prompt_token)
                     if reply:
                         self.emit(type="status", text="answered from discord")
+                        self.emit(type="resolved", id=cid)
                         return reply
                 if self.quit.is_set():
                     raise QuitRequested

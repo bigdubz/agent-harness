@@ -551,6 +551,18 @@ impl App {
                 self.clear_composer();
                 self.focus_transcript = false;
             }
+            Event::Resolved { id } => {
+                // the prompt was answered somewhere else (discord) — drop
+                // the composer back to Chat exactly like submit() would
+                let pending = matches!(self.mode,
+                    ComposerMode::Confirm(mid) | ComposerMode::Ask(mid) if mid == id);
+                if pending {
+                    self.mode = ComposerMode::Chat;
+                    self.confirm_info = None;
+                    self.ask_info = None;
+                    self.clear_composer();
+                }
+            }
             Event::Progress { text } => self.progress = Some(text),
             Event::Stats { text } => self.last_stats = Some(text),
             Event::Context { used, total } => self.ctx = Some((used, total)),

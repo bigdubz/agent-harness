@@ -39,6 +39,9 @@ pub enum Event {
         timeout: u64,
     },
     AskUser { id: u64, question: String },
+    /// guard/ask prompt got answered outside the tui (discord reply to
+    /// the prompt ping) — composer reverts to Chat
+    Resolved { id: u64 },
     Progress { text: String },
     Stats { text: String },
     Context { used: u64, total: u64 },
@@ -126,5 +129,15 @@ impl Backend {
     /// True once the child process has exited (terminal restore safety).
     pub fn exited(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_event_deserializes() {
+        let e: Event = serde_json::from_str(r#"{"type":"resolved","id":3}"#).unwrap();
+        assert!(matches!(e, Event::Resolved { id: 3 }));
     }
 }
