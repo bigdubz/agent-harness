@@ -1,4 +1,4 @@
-# ai-toolchain
+# agent-harness
 
 A local agent runtime: a streaming CLI chat loop that talks to a llama-server
 model (OpenAI-compatible API) and lets it use tools — memory files, the web,

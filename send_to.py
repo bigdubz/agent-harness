@@ -48,7 +48,7 @@ def _discord_send(message: str) -> str:
                 "Authorization": f"Bot {token}",
                 "Content-Type": "application/json",
                 # discord rejects urllib's default UA with a 403 "error code: 1010"
-                "User-Agent": "LocalAgent/1.0 (ai-toolchain, https://example.com)",
+                "User-Agent": "LocalAgent/1.0 (agent-harness, https://example.com)",
             },
             method=method,
         )

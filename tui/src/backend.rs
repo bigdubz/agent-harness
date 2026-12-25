@@ -49,7 +49,7 @@ pub enum Event {
     Unknown,
 }
 
-/// repo root = .../ai-toolchain (exe lives at tui/target/release/chatui),
+/// repo root = .../agent-harness (exe lives at tui/target/release/chatui),
 /// with a $HOME fallback if the binary was installed elsewhere.
 fn repo_root() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -62,7 +62,7 @@ fn repo_root() -> std::path::PathBuf {
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        let p = std::path::PathBuf::from(home).join("Documents/repos/ai-toolchain");
+        let p = std::path::PathBuf::from(home).join("Documents/repos/agent-harness");
         if p.join("localhost.py").exists() {
             return p;
         }

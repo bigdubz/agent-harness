@@ -1,4 +1,4 @@
-//! chatui — a codex-style TUI for ai-toolchain.
+//! chatui — a codex-style TUI for agent-harness.
 //!
 //! Spawns `localhost.py --json-events` as a child process and renders its
 //! event stream: streaming transcript with collapsible thinking/tool-call
