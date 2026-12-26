@@ -3,8 +3,12 @@
 llama-server gets whatever list we hand it and manages nothing itself, so
 compaction is a harness feature. No summarizer, no second model — instead we
 track what is already in context (or no longer matters) and replace the fat
-parts with a short pointer. Originals always stay in chats/*.json, so the view
-is rebuildable and replay/resume stay honest.
+parts with a short pointer. The rules run destructively, not per request:
+the chat stays raw until the server-reported usage hits COMPACT_AT (90%) of
+the window, then compact_chat backs it up to chats/backups/
+{name}__original.json and bakes the stubs into the messages themselves.
+(ContextBudget.view / savings still exist as the rule engine, used by
+compact_chat and tools/analyze_context.)
 
 What gets replaced, cheapest information loss first:
 
@@ -42,14 +46,17 @@ import shlex
 from pathlib import Path
 
 from tools.read_memory import MANDATORY_SECTIONS
+from agent import CHATS_DIR, serialize_message
 
 REPO_ROOT = Path(__file__).resolve().parent
+BACKUPS_DIR = CHATS_DIR / "backups"
 
 MIN_STUB_TOKENS = 200        # below this, stubbing saves ~nothing
 KEEP_RECENT = 4              # last N messages are never touched
 RECENT_TOOL_RESULTS = 6      # newest N tool results keep their full text
 HEAD_CHARS = 300             # how much of a trimmed result survives
 BATCH_TOKENS = 6000          # commit new trim decisions at this growth
+COMPACT_AT = 0.90            # compact the chat at this fraction of the window
 
 _REASONING_KEYS = ("reasoning_content", "reasoning")
 
@@ -88,7 +95,9 @@ def _msg_tokens(msg) -> int:
 
 
 class ContextBudget:
-    """Owns the committed trim decisions for one chat, and builds request views."""
+    """The trim rule engine: collects the trim decisions for one message list
+    and builds the stubbed view. Used by compact_chat (destructive, at 90%
+    of the window) and tools/analyze_context (measurement only)."""
 
     def __init__(self, chat_name: str | None = None):
         self.chat_name = chat_name
@@ -254,6 +263,41 @@ class ContextBudget:
             claim(i, _trim(messages[i], name))
 
         return decided
+
+
+# ---- destructive compaction ----------------------------------------------
+
+
+def needs_compaction(used: int | None, ctx_size: int | None) -> bool:
+    """True once the server-reported context usage hits COMPACT_AT of the
+    window (either number None = not yet known)."""
+    return bool(used and ctx_size and used >= COMPACT_AT * ctx_size)
+
+
+def backup_chat(name: str, messages: list, ctx_total: int | None = None):
+    """Snapshot the chat (pre-compaction) to chats/backups/{name}__original.json."""
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    path = BACKUPS_DIR / f"{name}__original.json"
+    payload = {"chat_name": name,
+               "messages": [serialize_message(m) for m in messages]}
+    if ctx_total is not None:
+        payload["ctx_total"] = ctx_total
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+    return path
+
+
+def compact_chat(name: str, messages: list,
+                 system_content: str = "", ctx_total: int | None = None):
+    """Compact `messages` destructively: back the chat up to
+    chats/backups/{name}__original.json, then bake the trim rules' decisions
+    into the message list itself. Returns (backup_path, n_messages_stubbed).
+    `messages` is mutated in place; nothing is ever removed, only replaced,
+    so overflow trimming and replay stay valid."""
+    view = ContextBudget(name).view(messages, system_content)
+    path = backup_chat(name, messages, ctx_total)
+    baked = sum(1 for orig, new in zip(messages, view) if orig is not new)
+    messages[:] = view
+    return path, baked
 
 
 # ---- helpers ------------------------------------------------------------

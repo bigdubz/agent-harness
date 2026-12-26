@@ -71,7 +71,7 @@ from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
 
 import localhost
 from localhost import client, build_tools
-from context_view import ContextBudget, _msg_tokens
+from context_view import compact_chat, needs_compaction
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
                    next_chat_name, serialize_message)
 from tools.send_to import ping, discord_reply
@@ -270,7 +270,7 @@ def run(parsed) -> int:
         chat_name = next_chat_name()
 
     tools, system_content = build_tools(memoryless)
-    budget = None if getattr(parsed, "no_budget", False) else ContextBudget(chat_name)
+    no_compact = getattr(parsed, "no_budget", False)
     messages = [{"role": "system", "content": system_content}]
     last_ctx_total = None
 
@@ -298,6 +298,15 @@ def run(parsed) -> int:
             if last_ctx_total is not None:
                 b.emit(type="context", used=last_ctx_total, total=localhost.CONTEXT_SIZE)
             replay_history(b, saved)
+            # resumed above the compaction threshold? compact before the
+            # first request instead of waiting for the next reply
+            if (not no_compact
+                    and needs_compaction(last_ctx_total, localhost.CONTEXT_SIZE)):
+                path, baked = compact_chat(chat_name, messages,
+                                           system_content, last_ctx_total)
+                b.emit(type="status",
+                       text=f"context >= 90%: compacted ({baked} messages "
+                            f"stubbed), backup at {path}")
         else:
             b.emit(type="status",
                    text=f"no chat named '{chat_name}' found, starting a new one")
@@ -320,7 +329,9 @@ def run(parsed) -> int:
             b.emit(type="turn_start")
             messages.append({"role": "user", "content": user_text})
             ctx_total = _generate(b, messages, tools, time.monotonic(),
-                                  system_content, budget)
+                                  system_content,
+                                  chat_name=chat_name, temporary=temporary,
+                                  compact=not no_compact)
             if ctx_total is not None:
                 last_ctx_total = ctx_total
             b.emit(type="turn_end")
@@ -337,7 +348,9 @@ def run(parsed) -> int:
 
 
 def _generate(b: Backend, messages, tools, t0: float,
-              system_content: str = "", budget=None):
+              system_content: str = "",
+              chat_name: str | None = None, temporary: bool = False,
+              compact: bool = True):
     """One user turn: stream, run tools, loop until the model replies
     without tool calls (or the user interrupts). `t0` is the turn start
     (monotonic), used for the responses' total-time stamps. Returns the
@@ -358,19 +371,10 @@ def _generate(b: Backend, messages, tools, t0: float,
                 b.emit(type="thinking_elapsed",
                        seconds=round(think["elapsed"], 1))
 
-        request_messages = budget.view(messages, system_content) \
-            if budget else messages
-        if budget:
-            before = sum(_msg_tokens(m) for m in messages)
-            after = sum(_msg_tokens(m) for m in request_messages)
-            if before - after >= 500:
-                b.emit(type="status",
-                       text=f"context budget: {before} -> {after} tokens")
-
         try:
             with client.chat.completions.stream(
                 model="local",
-                messages=request_messages,
+                messages=messages,
                 tools=tools,
                 stream_options={"include_usage": True},
                 extra_body={"return_progress": True,
@@ -555,19 +559,30 @@ def _generate(b: Backend, messages, tools, t0: float,
             tg_str = f"tg: {tg_tps:.1f} t/s" if tg_tps is not None else "tg: n/a"
             b.emit(type="stats", text=f"{pp_str} | {tg_str}")
 
+        def finish_context():
+            """Emit the final ctx counter, compacting the chat destructively
+            if we're at/over the threshold (backup -> baked-in stubs)."""
+            if not ctx_total:
+                return
+            used = ctx_total + gen_tokens
+            b.emit(type="context", used=used, total=localhost.CONTEXT_SIZE)
+            if (compact and chat_name and not temporary
+                    and needs_compaction(used, localhost.CONTEXT_SIZE)):
+                path, baked = compact_chat(chat_name, messages,
+                                           system_content, used)
+                b.emit(type="status",
+                       text=f"context >= 90%: compacted ({baked} messages "
+                            f"stubbed), backup at {path}")
+
         if interrupted:
             messages.append({"role": "user",
                              "content": "[interrupted the generation]"})
             b.emit(type="user", text="[interrupted the generation]")
-            if ctx_total:
-                b.emit(type="context", used=ctx_total + gen_tokens,
-                       total=localhost.CONTEXT_SIZE)
+            finish_context()
             return ctx_total
 
         if not msg.tool_calls:
-            if ctx_total:
-                b.emit(type="context", used=ctx_total + gen_tokens,
-                       total=localhost.CONTEXT_SIZE)
+            finish_context()
             return ctx_total
 
         # per-call wall times, saved alongside the calls for replay

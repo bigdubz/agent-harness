@@ -72,7 +72,7 @@ python localhost.py my-chat
 # flags
 python localhost.py -m   # memoryless: no memory tools, temp-chat system prompt
 python localhost.py -t   # temporary: nothing saved to chats/
-python localhost.py --no-budget   # send the full history, no context trimming
+python localhost.py --no-budget   # never compact (raw history forever)
 ```
 
 `-t` and a chat name don't combine (a resumed chat would never be saved
@@ -101,9 +101,14 @@ matters and replaces the fat parts with a pointer.
 5. an age budget: all but the newest 6 tool results are truncated to their head
    plus a "re-run it if you need it" pointer
 
-Originals stay in `chats/*.json`, so resume/replay is unaffected, and every
-decision is monotone and batched, which keeps the server's prompt cache hitting.
-Run `--no-budget` to send the raw history, or measure the effect with:
+The chat stays raw until usage hits **90% of the window**, then it's compacted
+destructively: the pre-compaction chat is backed up to
+`chats/backups/{name}__original.json`, then the stubs replace the fat parts
+in the saved messages themselves (triggers after a reply, or on resume if the
+chat already resumed above the threshold; skipped for temporary chats and
+`--no-budget`, which means raw forever).
+
+Measure what the rules would trim with:
 
 ```bash
 python -m tools.analyze_context          # every chat, per-rule breakdown
@@ -167,7 +172,7 @@ do_search.py     ddgs search script (subprocess of web.py)
 send_to.py       discord DM via REST
 ask_user.py      mid-turn user question
 style.py         ANSI + stream markdown formatting
-context_view.py  context budget — trims the message list before it's sent
+context_view.py  context budget — request-time view + destructive 90% compaction
 jsonchat.py      JSON-events backend for chatui
 tui/             chatui — ratatui TUI frontend (cargo crate)
 memory.md        the agent's persistent memory (gitignored)

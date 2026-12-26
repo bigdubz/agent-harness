@@ -13,7 +13,7 @@ import urllib.request
 from tools import read_memory
 from agent import (handle_tool_call, handle_overflow,
                    load_chat, save_chat, next_chat_name)
-from context_view import ContextBudget, _msg_tokens
+from context_view import compact_chat, needs_compaction
 from tool_schemas import TOOLS
 from style import StreamFormatter, dim
 from openai import OpenAI, LengthFinishReasonError, BadRequestError, APIConnectionError
@@ -137,7 +137,8 @@ if __name__ == "__main__":
     parser.add_argument("-t", "--temporary", action="store_true", default=False,
                         help="don't save the chat on exit")
     parser.add_argument("--no-budget", action="store_true", default=False,
-                        help="send the full history (skip context_view trimming)")
+                        help="never compact the chat (raw history forever, "
+                             "no destructive trimming at 90%%)")
     parser.add_argument("--json-events", action="store_true", default=False,
                         help="speak newline-delimited JSON on stdio (used by the TUI frontend)")
     parsed = parser.parse_args()
@@ -147,7 +148,6 @@ if __name__ == "__main__":
     if parsed.json_events:
         import jsonchat
         sys.exit(jsonchat.run(parsed))
-    budget = None if parsed.no_budget else ContextBudget(parsed.chat_name)
     chat_name = parsed.chat_name
     memoryless = parsed.memoryless
     temporary = parsed.temporary
@@ -180,6 +180,14 @@ if __name__ == "__main__":
             print(dim(f"[resumed chat '{chat_name}' with {len(saved)} saved messages]"))
             if last_ctx_total is not None:
                 print(dim(f"  context: {format_usage(last_ctx_total)}"))
+            # resumed above the compaction threshold? compact before the
+            # first request instead of waiting for the next reply
+            if (not parsed.no_budget
+                    and needs_compaction(last_ctx_total, CONTEXT_SIZE)):
+                path, baked = compact_chat(chat_name, messages,
+                                           system_content, last_ctx_total)
+                print(dim(f"  [context >= 90%: compacted ({baked} messages "
+                          f"stubbed), backup at {path}]"))
         else:
             print(dim(f"[no chat named '{chat_name}' found, starting a new one]"))
 
@@ -206,18 +214,10 @@ if __name__ == "__main__":
                 interrupt = None
                 ctx_total = None
 
-                request_messages = budget.view(messages, system_content) \
-                    if budget else messages
-                if budget:
-                    before, after = (sum(_msg_tokens(m) for m in messages),
-                                     sum(_msg_tokens(m) for m in request_messages))
-                    if after != before:
-                        print(dim(f"  [context budget: {before} -> {after} tokens]"))
-
                 try:
                     with client.chat.completions.stream(
                         model="local",
-                        messages=request_messages,
+                        messages=messages,
                         tools=tools,
                         stream_options={"include_usage": True},
                         extra_body={"return_progress": True},
@@ -394,6 +394,13 @@ if __name__ == "__main__":
             # total context usage after the model's reply, right before "You: "
             if ctx_total:
                 print(dim(f"\n  context: {format_usage(ctx_total)}"))
+                # destructive compaction once the window is (mostly) full
+                if (chat_name and not temporary and not parsed.no_budget
+                        and needs_compaction(ctx_total, CONTEXT_SIZE)):
+                    path, baked = compact_chat(chat_name, messages,
+                                               system_content, ctx_total)
+                    print(dim(f"  [context >= 90%: compacted ({baked} messages "
+                              f"stubbed), backup at {path}]"))
 
     finally:
         if temporary:
