@@ -30,13 +30,17 @@ fn main() -> io::Result<()> {
     let backend = Backend::spawn(&args)?;
 
     let mut terminal = ratatui::init();
-    let _kitty = supports_keyboard_enhancement().unwrap_or(false);
-    execute!(
-        terminal.backend_mut(),
-        EnableMouseCapture,
-        EnableBracketedPaste,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-    )?;
+    // kitty keyboard protocol (disambiguated codes, shift+enter newline);
+    // conhost's legacy API doesn't implement it — only windows terminal
+    // and most unix terminals do
+    let kitty = supports_keyboard_enhancement().unwrap_or(false);
+    if kitty {
+        execute!(
+            terminal.backend_mut(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    execute!(terminal.backend_mut(), EnableMouseCapture, EnableBracketedPaste)?;
 
     if std::env::var("CHATUI_DEBUG").is_ok() {
         eprintln!("[chatui] terminal size: {:?}", crossterm::terminal::size());
@@ -45,10 +49,12 @@ fn main() -> io::Result<()> {
 
     execute!(
         terminal.backend_mut(),
-        PopKeyboardEnhancementFlags,
         DisableMouseCapture,
         DisableBracketedPaste
     )?;
+    if kitty {
+        execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags)?;
+    }
     ratatui::restore();
     result
 }
