@@ -104,7 +104,7 @@ fn repo_root() -> std::path::PathBuf {
             return p;
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
         let p = std::path::PathBuf::from(home).join("Documents/repos/agent-harness");
         if p.join("localhost.py").exists() {
             return p;
@@ -122,13 +122,20 @@ pub struct Backend {
 impl Backend {
     pub fn spawn(args: &[String]) -> std::io::Result<Backend> {
         let repo = repo_root();
-        let mut cmd = Command::new(repo.join(".venv/bin/python"));
+        #[cfg(windows)]
+        let python = repo.join(".venv").join("Scripts").join("python.exe");
+        #[cfg(not(windows))]
+        let python = repo.join(".venv/bin/python");
+        let mut cmd = Command::new(python);
         cmd.arg(repo.join("localhost.py"))
             .arg("--json-events")
             .current_dir(&repo);
         for a in args {
             cmd.arg(a);
         }
+        // utf-8 pipes on windows (default is the locale codepage, which
+        // chokes on the box-drawing chars in tool output)
+        cmd.env("PYTHONUTF8", "1");
         if std::env::var("CHATUI_DEBUG").is_ok() {
             cmd.stderr(Stdio::inherit());
         } else {
