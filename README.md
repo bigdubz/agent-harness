@@ -72,6 +72,7 @@ python localhost.py my-chat
 # flags
 python localhost.py -m   # memoryless: no memory tools, temp-chat system prompt
 python localhost.py -t   # temporary: nothing saved to chats/
+python localhost.py --no-budget   # send the full history, no context trimming
 ```
 
 `-t` and a chat name don't combine (a resumed chat would never be saved
@@ -84,6 +85,30 @@ There's also a `~/bin/chat` wrapper that runs the venv's python from
 anywhere, plus `~/bin/lastmsg` — prints the last N messages of a chat
 (`lastmsg [chat] [n]`, digits = count, non-digits = chat name; no name =
 the most recently saved chat).
+
+### context budget
+
+The server gets whatever message list the harness hands it and manages nothing
+itself, so trimming is a harness feature (`context_view.py`). No summarizer and
+no second model: the view keeps track of what is already in context or no longer
+matters and replaces the fat parts with a pointer.
+
+1. old thinking — assistant `reasoning_content` from finished turns is dropped
+   (llama-server's template does this too; the harness does it one step earlier)
+2. memory reads that are already in the system prompt (mandatory sections, toc)
+3. byte-identical tool results — the newest copy survives, older ones get a stub
+4. re-reads of a file whose content changed — the older reads are marked stale
+5. an age budget: all but the newest 6 tool results are truncated to their head
+   plus a "re-run it if you need it" pointer
+
+Originals stay in `chats/*.json`, so resume/replay is unaffected, and every
+decision is monotone and batched, which keeps the server's prompt cache hitting.
+Run `--no-budget` to send the raw history, or measure the effect with:
+
+```bash
+python -m tools.analyze_context          # every chat, per-rule breakdown
+python -m tools.analyze_context my-chat  # one chat
+```
 
 ### chatui (TUI)
 
@@ -142,6 +167,7 @@ do_search.py     ddgs search script (subprocess of web.py)
 send_to.py       discord DM via REST
 ask_user.py      mid-turn user question
 style.py         ANSI + stream markdown formatting
+context_view.py  context budget — trims the message list before it's sent
 jsonchat.py      JSON-events backend for chatui
 tui/             chatui — ratatui TUI frontend (cargo crate)
 memory.md        the agent's persistent memory (gitignored)
