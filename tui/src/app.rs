@@ -24,10 +24,18 @@ pub enum ItemKind {
     User(String),
     /// `elapsed` = the response's total-time stamp (seconds), set when
     /// the response finishes; rendered bottom-right, persists on resume
-    Assistant { text: String, elapsed: Option<f64> },
+    Assistant {
+        text: String,
+        elapsed: Option<f64>,
+    },
     /// `elapsed` = how long the thinking took (seconds), set when the
     /// phase leaves thinking; shown as "thought for Xs"
-    Thinking { text: String, expanded: bool, done: bool, elapsed: Option<f64> },
+    Thinking {
+        text: String,
+        expanded: bool,
+        done: bool,
+        elapsed: Option<f64>,
+    },
     /// Back-to-back calls of the same tool bundle into one group
     /// ("ran 5 commands"); `done` = no call is open anymore.
     Tool {
@@ -41,8 +49,6 @@ pub enum ItemKind {
 pub struct Item {
     pub kind: ItemKind,
 }
-
-
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum ComposerMode {
@@ -90,7 +96,10 @@ pub struct App {
 }
 
 fn byte_idx(line: &str, cc: usize) -> usize {
-    line.char_indices().nth(cc).map(|(i, _)| i).unwrap_or(line.len())
+    line.char_indices()
+        .nth(cc)
+        .map(|(i, _)| i)
+        .unwrap_or(line.len())
 }
 
 impl App {
@@ -170,7 +179,9 @@ impl App {
     }
 
     pub fn toggle_selected(&mut self) {
-        let Some(item) = self.items.get_mut(self.selected) else { return };
+        let Some(item) = self.items.get_mut(self.selected) else {
+            return;
+        };
         match &mut item.kind {
             ItemKind::Thinking { expanded, .. } => *expanded = !*expanded,
             ItemKind::Tool { expanded, .. } => *expanded = !*expanded,
@@ -236,8 +247,6 @@ impl App {
         self.follow = self.scroll >= self.max_scroll();
     }
 
-
-
     // --- backend commands ---
 
     pub fn request_quit(&mut self) {
@@ -260,7 +269,8 @@ impl App {
                     self.clear_composer();
                     return;
                 }
-                self.backend.send(serde_json::json!({"cmd": "send", "text": text}));
+                self.backend
+                    .send(serde_json::json!({"cmd": "send", "text": text}));
                 self.clear_composer();
             }
             ComposerMode::Confirm(id) => {
@@ -330,7 +340,11 @@ impl App {
         if self.cc > 0 {
             let line = &mut self.lines[self.cl];
             let bi = byte_idx(line, self.cc);
-            let prev = line[..bi].char_indices().next_back().map(|(i, _)| i).unwrap_or(0);
+            let prev = line[..bi]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
             line.replace_range(prev..bi, "");
             self.cc -= 1;
         } else if self.cl > 0 {
@@ -397,7 +411,8 @@ impl App {
             // newest toggleable item so the view stays at the bottom
             if !self.selection_touched {
                 self.selection_touched = true;
-                if let Some(last) = (0..self.items.len()).rev()
+                if let Some(last) = (0..self.items.len())
+                    .rev()
                     .find(|i| Self::is_toggleable(&self.items[*i]))
                 {
                     self.selected = last;
@@ -423,8 +438,12 @@ impl App {
     pub fn apply(&mut self, ev: Event) {
         match ev {
             Event::Hello { chat_name } => self.chat_name = chat_name,
-            Event::Status { text } => self.push(Item { kind: ItemKind::Status(text) }),
-            Event::User { text } => self.push(Item { kind: ItemKind::User(text) }),
+            Event::Status { text } => self.push(Item {
+                kind: ItemKind::Status(text),
+            }),
+            Event::User { text } => self.push(Item {
+                kind: ItemKind::User(text),
+            }),
             Event::UndoUser => {
                 if matches!(self.items.last().map(|i| &i.kind), Some(ItemKind::User(_))) {
                     self.items.pop();
@@ -449,7 +468,13 @@ impl App {
             Event::Thinking { text } => {
                 let mut opened = false;
                 if let Some(it) = self.items.last_mut() {
-                    if let ItemKind::Thinking { text: t, expanded, done, .. } = &mut it.kind {
+                    if let ItemKind::Thinking {
+                        text: t,
+                        expanded,
+                        done,
+                        ..
+                    } = &mut it.kind
+                    {
                         if !*done {
                             t.push_str(&text);
                             *expanded = true;
@@ -459,7 +484,12 @@ impl App {
                 }
                 if !opened {
                     self.push(Item {
-                        kind: ItemKind::Thinking { text, expanded: true, done: false, elapsed: None },
+                        kind: ItemKind::Thinking {
+                            text,
+                            expanded: true,
+                            done: false,
+                            elapsed: None,
+                        },
                     });
                 }
             }
@@ -472,7 +502,12 @@ impl App {
                     }
                 }
                 if !opened {
-                    self.push(Item { kind: ItemKind::Assistant { text, elapsed: None } });
+                    self.push(Item {
+                        kind: ItemKind::Assistant {
+                            text,
+                            elapsed: None,
+                        },
+                    });
                 }
             }
             Event::Elapsed { seconds } => {
@@ -511,9 +546,21 @@ impl App {
                 // joins the last group instead of starting a new item
                 let mut merged = false;
                 if let Some(it) = self.items.last_mut() {
-                    if let ItemKind::Tool { name: ln, calls, expanded, done } = &mut it.kind {
+                    if let ItemKind::Tool {
+                        name: ln,
+                        calls,
+                        expanded,
+                        done,
+                    } = &mut it.kind
+                    {
                         if ln == &name {
-                            calls.push(ToolCall { args: String::new(), result: None, closed: false, idx: index, elapsed: None });
+                            calls.push(ToolCall {
+                                args: String::new(),
+                                result: None,
+                                closed: false,
+                                idx: index,
+                                elapsed: None,
+                            });
                             *expanded = true;
                             *done = false;
                             merged = true;
@@ -524,7 +571,13 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name,
-                            calls: vec![ToolCall { args: String::new(), result: None, closed: false, idx: index, elapsed: None }],
+                            calls: vec![ToolCall {
+                                args: String::new(),
+                                result: None,
+                                closed: false,
+                                idx: index,
+                                elapsed: None,
+                            }],
                             expanded: true,
                             done: false,
                         },
@@ -534,7 +587,10 @@ impl App {
             Event::ToolDelta { text, index } => {
                 let mut opened = false;
                 if let Some(it) = self.items.last_mut() {
-                    if let ItemKind::Tool { calls, done: false, .. } = &mut it.kind {
+                    if let ItemKind::Tool {
+                        calls, done: false, ..
+                    } = &mut it.kind
+                    {
                         // parallel calls interleave their arg deltas, so
                         // attribute by stream index; FIFO first-open is
                         // only the fallback when the index is unknown
@@ -545,9 +601,7 @@ impl App {
                                 .find(|c| c.idx == Some(i) && c.result.is_none() && !c.closed)
                         });
                         if target.is_none() {
-                            target = calls
-                                .iter_mut()
-                                .find(|c| c.result.is_none() && !c.closed);
+                            target = calls.iter_mut().find(|c| c.result.is_none() && !c.closed);
                         }
                         if let Some(c) = target {
                             c.args.push_str(&text);
@@ -559,7 +613,13 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name: "?".into(),
-                            calls: vec![ToolCall { args: text, result: None, closed: false, idx: index, elapsed: None }],
+                            calls: vec![ToolCall {
+                                args: text,
+                                result: None,
+                                closed: false,
+                                idx: index,
+                                elapsed: None,
+                            }],
                             expanded: true,
                             done: false,
                         },
@@ -572,7 +632,13 @@ impl App {
             Event::ToolResult { name, text } => {
                 let mut opened = false;
                 'fill: for it in self.items.iter_mut() {
-                    if let ItemKind::Tool { calls, done, expanded, .. } = &mut it.kind {
+                    if let ItemKind::Tool {
+                        calls,
+                        done,
+                        expanded,
+                        ..
+                    } = &mut it.kind
+                    {
                         for c in calls.iter_mut() {
                             if c.result.is_none() && !c.closed {
                                 c.result = Some(text.clone());
@@ -589,14 +655,26 @@ impl App {
                     self.push(Item {
                         kind: ItemKind::Tool {
                             name,
-                            calls: vec![ToolCall { args: String::new(), result: Some(text), closed: false, idx: None, elapsed: None }],
+                            calls: vec![ToolCall {
+                                args: String::new(),
+                                result: Some(text),
+                                closed: false,
+                                idx: None,
+                                elapsed: None,
+                            }],
                             expanded: false,
                             done: true,
                         },
                     });
                 }
             }
-            Event::Confirm { id, command, reason, working_dir, timeout } => {
+            Event::Confirm {
+                id,
+                command,
+                reason,
+                working_dir,
+                timeout,
+            } => {
                 let wd = working_dir.unwrap_or_else(|| "current dir".into());
                 let mut banner = command;
                 if !reason.is_empty() {

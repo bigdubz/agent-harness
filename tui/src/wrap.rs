@@ -26,11 +26,7 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>>
         for ch in s.content.chars() {
             if ch.is_whitespace() {
                 flush(&mut cur, &mut toks);
-                toks.push((
-                    Span::styled(" ".to_string(), s.style.clone()),
-                    1,
-                    true,
-                ));
+                toks.push((Span::styled(" ".to_string(), s.style.clone()), 1, true));
             } else {
                 cur.push(ch);
             }
@@ -60,8 +56,8 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>>
                 let mut take = 0;
                 let mut width_sum = 0;
                 while start + take < chars.len() && width_sum < width {
-                    let cw = unicode_width::UnicodeWidthChar::width(chars[start + take])
-                        .unwrap_or(0);
+                    let cw =
+                        unicode_width::UnicodeWidthChar::width(chars[start + take]).unwrap_or(0);
                     if width_sum + cw > width && take > 0 {
                         break;
                     }
@@ -69,7 +65,10 @@ pub fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>>
                     take += 1;
                 }
                 let piece: String = chars[start..start + take].iter().collect();
-                out.push(Line::from(vec![Span::styled(piece.clone(), span.style.clone())]));
+                out.push(Line::from(vec![Span::styled(
+                    piece.clone(),
+                    span.style.clone(),
+                )]));
                 start += take;
             }
         } else if cur_w + w > width {
@@ -137,4 +136,3 @@ pub fn truncate(s: &str, max: usize) -> String {
     out.push('…');
     out
 }
-

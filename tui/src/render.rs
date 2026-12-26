@@ -14,8 +14,7 @@ use crate::wrap::{hard_wrap, truncate, wrap_spans};
 
 static PROBE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub const SPINNER_FRAMES: [&str; 10] =
-    ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// The confirm/ask banner text wrapped into rows (capped so a huge
 /// command can't eat the whole screen — the tail is cut, not scrolled).
@@ -50,7 +49,9 @@ pub fn composer_height(app: &App) -> u16 {
 
 pub fn draw(app: &mut App, f: &mut Frame) {
     let area = f.area();
-    if std::env::var("CHATUI_DEBUG").is_ok() && !PROBE_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+    if std::env::var("CHATUI_DEBUG").is_ok()
+        && !PROBE_DONE.load(std::sync::atomic::Ordering::Relaxed)
+    {
         PROBE_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
         eprintln!("[chatui] draw area: {area:?}");
     }
@@ -72,7 +73,12 @@ pub fn draw(app: &mut App, f: &mut Frame) {
 /// One-line summary of a tool call for its collapsed header.
 fn tool_summary(name: &str, args: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
-    let s = |key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let s = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
     let summary = match name {
         "run_command" => s("command").lines().next().unwrap_or("").to_string(),
         "web_search" => s("query"),
@@ -113,7 +119,10 @@ fn bundle_labels(name: &str, n: usize) -> (String, String) {
             "reading memory".into(),
         ),
         "update_memory" => (
-            format!("updated memory {n} {}", if n == 1 { "time" } else { "times" }),
+            format!(
+                "updated memory {n} {}",
+                if n == 1 { "time" } else { "times" }
+            ),
             "updating memory".into(),
         ),
         "edit_file" => (
@@ -125,7 +134,10 @@ fn bundle_labels(name: &str, n: usize) -> (String, String) {
             "sending a message".into(),
         ),
         "ask_user" => (
-            format!("asked {n} {}", if n == 1 { "question" } else { "questions" }),
+            format!(
+                "asked {n} {}",
+                if n == 1 { "question" } else { "questions" }
+            ),
             "asking a question".into(),
         ),
         _ => (format!("ran {n} {name} calls"), "running a tool".into()),
@@ -177,12 +189,15 @@ fn append_elapsed(lines: &mut Vec<Line<'static>>, secs: f64, width: usize) {
     let label = format!("· {}", fmt_duration(secs));
     let d = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
     let w = UnicodeWidthStr::width(label.as_str());
-    let last_w = lines.last().map(|l| {
-        l.spans
-            .iter()
-            .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
-            .sum::<usize>()
-    }).unwrap_or(0);
+    let last_w = lines
+        .last()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
     let pad = width.saturating_sub(w + last_w);
     if pad >= 1 {
         if let Some(last) = lines.last_mut() {
@@ -223,10 +238,7 @@ fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<
                                 width,
                             ));
                         } else {
-                            lines.extend(wrap_spans(
-                                vec![Span::raw(format!("  {part}"))],
-                                width,
-                            ));
+                            lines.extend(wrap_spans(vec![Span::raw(format!("  {part}"))], width));
                         }
                     }
                 }
@@ -250,7 +262,12 @@ fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<
             }
         }
         None => lines.push(Line::from(vec![Span::styled(
-            if running { "(running…)" } else { "(cancelled)" }.to_string(),
+            if running {
+                "(running…)"
+            } else {
+                "(cancelled)"
+            }
+            .to_string(),
             d,
         )])),
     }
@@ -279,16 +296,22 @@ pub fn item_lines(item: &Item, width: usize) -> Vec<Line<'static>> {
 fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
     let d = Style::default().add_modifier(Modifier::DIM);
     match &item.kind {
-        ItemKind::Status(t) => {
-            wrap_spans(vec![Span::styled(format!("[{t}]"), d)], width)
-        }
+        ItemKind::Status(t) => wrap_spans(vec![Span::styled(format!("[{t}]"), d)], width),
         ItemKind::User(t) => {
             // wrap 2 cols narrower: the "❯ " prefix and the hanging indent
             // are added around it, and the marker column is added on top —
             // without this the line overflows and Paragraph re-wraps it,
             // desyncing the scroll math by a line
             let mut lines = wrap_spans(
-                vec![Span::styled("❯ ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)), Span::raw(t.clone())],
+                vec![
+                    Span::styled(
+                        "❯ ",
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(t.clone()),
+                ],
                 width.saturating_sub(2),
             );
             // hanging indent for continuation lines
@@ -307,7 +330,9 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
             if let Some(first) = lines.first_mut() {
                 let mut spans = vec![Span::styled(
                     "◆ ",
-                    Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Magenta)
+                        .add_modifier(Modifier::BOLD),
                 )];
                 spans.append(&mut first.spans);
                 *first = Line::from(spans);
@@ -317,7 +342,12 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
             }
             lines
         }
-        ItemKind::Thinking { text, expanded, done, elapsed } => {
+        ItemKind::Thinking {
+            text,
+            expanded,
+            done,
+            elapsed,
+        } => {
             let label = if !*done {
                 "thinking…".to_string()
             } else if let Some(e) = elapsed {
@@ -325,10 +355,7 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
             } else {
                 "thinking".to_string()
             };
-            let header = Span::styled(
-                format!("● {label}"),
-                d.add_modifier(Modifier::ITALIC),
-            );
+            let header = Span::styled(format!("● {label}"), d.add_modifier(Modifier::ITALIC));
             if !*expanded {
                 vec![Line::from(header)]
             } else {
@@ -343,13 +370,20 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                 lines
             }
         }
-        ItemKind::Tool { name, calls, expanded, done } => {
+        ItemKind::Tool {
+            name,
+            calls,
+            expanded,
+            done,
+        } => {
             let n_done = calls.iter().filter(|c| c.result.is_some()).count();
             let bundle = calls.len() > 1;
 
             let mut header = vec![Span::styled(
                 "● ",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             )];
 
             // collapsed single call: "● name  summary …" (as before bundling)
@@ -359,7 +393,10 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                     Style::default().add_modifier(Modifier::BOLD),
                 ));
                 if let Some(c) = calls.first() {
-                    header.push(Span::styled(format!("  {}", tool_summary(name, &c.args)), d));
+                    header.push(Span::styled(
+                        format!("  {}", tool_summary(name, &c.args)),
+                        d,
+                    ));
                 }
                 if !*done {
                     header.push(Span::styled(" …".to_string(), d));
@@ -420,12 +457,7 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                                 "    ",
                             ));
                             lines.extend(pad_lines(
-                                call_detail(
-                                    c,
-                                    !*done && c.result.is_none(),
-                                    det_w,
-                                    d,
-                                ),
+                                call_detail(c, !*done && c.result.is_none(), det_w, d),
                                 "    ",
                             ));
                         }
@@ -470,7 +502,9 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
             let span = if i == 0 && sel {
                 Span::styled(
                     "▶ ".to_string(),
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
                 )
             } else {
                 Span::raw("  ")
@@ -577,10 +611,7 @@ fn render_composer(app: &mut App, f: &mut Frame, area: LRect) {
                 };
                 spans.push(Span::styled(chars[..at].iter().collect::<String>(), style));
                 if at < chars.len() {
-                    spans.push(Span::styled(
-                        chars[at..].iter().collect::<String>(),
-                        style,
-                    ));
+                    spans.push(Span::styled(chars[at..].iter().collect::<String>(), style));
                 }
                 cursor_row = Some(rows.len() + banner.len());
             } else {
@@ -637,7 +668,9 @@ fn render_composer(app: &mut App, f: &mut Frame, area: LRect) {
             let y = inner.y + (cr - top) as u16;
             let (_, _, col_start) = &rows[b.min(rows.len() - 1)];
             let col_in_chunk = app.cc.saturating_sub(*col_start);
-            let before: String = rows[b.min(rows.len() - 1)].0.spans
+            let before: String = rows[b.min(rows.len() - 1)]
+                .0
+                .spans
                 .iter()
                 .map(|s| s.content.as_ref())
                 .collect::<Vec<_>>()
@@ -678,17 +711,21 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
         }
     };
     if !app.busy || app.mode != ComposerMode::Chat {
-        left.push(Span::styled(hint, Style::default().add_modifier(Modifier::DIM)));
+        left.push(Span::styled(
+            hint,
+            Style::default().add_modifier(Modifier::DIM),
+        ));
     }
 
     let mut right = String::new();
     if app.busy {
         let frame = SPINNER_FRAMES[(app.tick % SPINNER_FRAMES.len() as u64) as usize];
-        let prog = app.progress.as_deref().map(|p| format!(" · {p}")).unwrap_or_default();
-        right.push_str(&format!(
-            "{frame} {}{prog}  ",
-            phase_label(&app.phase)
-        ));
+        let prog = app
+            .progress
+            .as_deref()
+            .map(|p| format!(" · {p}"))
+            .unwrap_or_default();
+        right.push_str(&format!("{frame} {}{prog}  ", phase_label(&app.phase)));
     }
     if let Some(s) = &app.last_stats {
         if !right.is_empty() {
@@ -704,7 +741,10 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
         right.push_str(&format!("ctx {used}/{total} ({pct}%)"));
     }
 
-    let left_w: usize = left.iter().map(|s| UnicodeWidthStr::width(s.content.as_ref())).sum();
+    let left_w: usize = left
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
     // never let the right side run off the edge; keep a 1-col gap
     let avail = width.saturating_sub(left_w + 1);
     let right = if UnicodeWidthStr::width(right.as_str()) > avail {
@@ -717,7 +757,10 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
     let mut spans = left;
     if !right.is_empty() {
         spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(right, Style::default().add_modifier(Modifier::DIM)));
+        spans.push(Span::styled(
+            right,
+            Style::default().add_modifier(Modifier::DIM),
+        ));
     }
     let p = Paragraph::new(Line::from(spans));
     f.render_widget(p, area);

@@ -9,13 +9,25 @@ use std::sync::mpsc::{self, Receiver};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Hello { chat_name: String },
-    Status { text: String },
-    User { text: String },
+    Hello {
+        chat_name: String,
+    },
+    Status {
+        text: String,
+    },
+    User {
+        text: String,
+    },
     UndoUser,
-    Phase { phase: Option<String> },
-    Thinking { text: String },
-    Response { text: String },
+    Phase {
+        phase: Option<String>,
+    },
+    Thinking {
+        text: String,
+    },
+    Response {
+        text: String,
+    },
     ToolStart {
         name: String,
         /// index of the tool call within the turn; parallel calls
@@ -30,7 +42,10 @@ pub enum Event {
     },
     /// progress note — currently hidden, the text is deliberately dropped
     ToolNote,
-    ToolResult { name: String, text: String },
+    ToolResult {
+        name: String,
+        text: String,
+    },
     Confirm {
         id: u64,
         command: String,
@@ -38,20 +53,38 @@ pub enum Event {
         working_dir: Option<String>,
         timeout: u64,
     },
-    AskUser { id: u64, question: String },
+    AskUser {
+        id: u64,
+        question: String,
+    },
     /// guard/ask prompt got answered outside the tui (discord reply to
     /// the prompt ping) — composer reverts to Chat
-    Resolved { id: u64 },
-    Progress { text: String },
+    Resolved {
+        id: u64,
+    },
+    Progress {
+        text: String,
+    },
     /// total time a response took — stamped bottom-right of it
-    Elapsed { seconds: f64 },
+    Elapsed {
+        seconds: f64,
+    },
     /// how long the thinking block took — "thought for Xs"
-    ThinkingElapsed { seconds: f64 },
+    ThinkingElapsed {
+        seconds: f64,
+    },
     /// wall time of one tool call (includes any confirm wait) — summed
     /// onto its group's header
-    ToolElapsed { seconds: f64 },
-    Stats { text: String },
-    Context { used: u64, total: u64 },
+    ToolElapsed {
+        seconds: f64,
+    },
+    Stats {
+        text: String,
+    },
+    Context {
+        used: u64,
+        total: u64,
+    },
     TurnStart,
     TurnEnd,
     Done,
