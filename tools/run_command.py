@@ -1,4 +1,5 @@
 import os
+import signal
 import subprocess
 
 SAFE_COMMANDS = {
@@ -289,6 +290,29 @@ def _take_heredoc_body(s: str, j: int, delim: str) -> int:
     return n
 
 
+def _kill_tree(proc: subprocess.Popen):
+    """Kill proc AND everything it spawned (including orphans).
+
+    Orphaned grandchildren keep the stdout/stderr pipe write-handles open,
+    so the post-kill communicate() never sees EOF and blocks forever (the
+    tool call sits in "running" until the generation is interrupted).
+    Windows: shell=True spawns cmd.exe, which spawns the real process
+    (e.g. py.exe -> python.exe); proc.kill() only kills cmd.exe ->
+    taskkill /T kills the whole tree. POSIX: the process runs in its own
+    session (start_new_session), so SIGKILL the whole process group."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            capture_output=True,
+        )
+        proc.kill()
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+
+
 def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30) -> str:
     """Run a shell command on the local machine and return its output."""
     if working_dir is not None:
@@ -296,27 +320,30 @@ def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30
             return f"[ERROR] working_dir not found or not a directory: {working_dir}"
 
     try:
-        result = subprocess.run(
+        proc = subprocess.Popen(
             command,
             shell=True,
             cwd=working_dir,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout_seconds,
+            start_new_session=(os.name != "nt"),  # own process group, killable as a unit
         )
-    except subprocess.TimeoutExpired as e:
-        partial = e.stdout or ""
-        if isinstance(partial, bytes):
-            partial = partial.decode("utf-8", errors="replace")
-        partial = partial.strip()
-        tag = f"[TIMEOUT after {timeout_seconds}s, command killed]"
-        return f"{tag}\n{partial}" if partial else tag
     except OSError as e:
         return f"[ERROR] could not start command: {e}"
 
-    output = result.stdout.strip()
-    if result.stderr:
-        output += ("\n" if output else "") + f"[STDERR]\n{result.stderr.strip()}"
-    if result.returncode != 0:
-        output = f"[EXIT CODE {result.returncode}]\n{output}"
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        stdout, _ = proc.communicate()  # pipes are closed now; returns promptly
+        partial = (stdout or "").strip()
+        tag = f"[TIMEOUT after {timeout_seconds}s, command killed]"
+        return f"{tag}\n{partial}" if partial else tag
+
+    output = (stdout or "").strip()
+    if stderr:
+        output += ("\n" if output else "") + f"[STDERR]\n{stderr.strip()}"
+    if proc.returncode != 0:
+        output = f"[EXIT CODE {proc.returncode}]\n{output}"
     return output or "[no output]"
