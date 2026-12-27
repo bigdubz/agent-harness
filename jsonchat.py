@@ -277,8 +277,11 @@ def run(parsed) -> int:
     b.emit(type="hello", chat_name=chat_name, temporary=temporary,
            memoryless=memoryless, auto_new=auto_new,
            ctx_size=localhost.CONTEXT_SIZE)
+    unguarded = getattr(parsed, "unguarded", False)
     if memoryless:
         b.emit(type="status", text="memoryless mode: memory tools disabled")
+    if unguarded:
+        b.emit(type="status", text="unguarded mode: commands run without prompting")
     if auto_new and not temporary:
         b.emit(type="status", text=f"new chat '{chat_name}', will be saved on exit")
 
@@ -331,7 +334,8 @@ def run(parsed) -> int:
             ctx_total = _generate(b, messages, tools, time.monotonic(),
                                   system_content,
                                   chat_name=chat_name, temporary=temporary,
-                                  compact=not no_compact)
+                                  compact=not no_compact,
+                                  unguarded=unguarded)
             if ctx_total is not None:
                 last_ctx_total = ctx_total
             b.emit(type="turn_end")
@@ -350,7 +354,7 @@ def run(parsed) -> int:
 def _generate(b: Backend, messages, tools, t0: float,
               system_content: str = "",
               chat_name: str | None = None, temporary: bool = False,
-              compact: bool = True):
+              compact: bool = True, unguarded: bool = False):
     """One user turn: stream, run tools, loop until the model replies
     without tool calls (or the user interrupts). `t0` is the turn start
     (monotonic), used for the responses' total-time stamps. Returns the
@@ -612,7 +616,7 @@ def _generate(b: Backend, messages, tools, t0: float,
         for call in msg.tool_calls:
             t_call = time.monotonic()
             output = handle_tool_call(call, confirm=b.confirm, ask=b.ask,
-                                      notify=b.notify)
+                                      notify=b.notify, unguarded=unguarded)
             tsec = round(time.monotonic() - t_call, 1)
             messages.append({
                 "role": "tool",

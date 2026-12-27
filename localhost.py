@@ -139,6 +139,9 @@ if __name__ == "__main__":
     parser.add_argument("--no-budget", action="store_true", default=False,
                         help="never compact the chat (raw history forever, "
                              "no destructive trimming at 90%%)")
+    parser.add_argument("-u", "--unguarded", action="store_true", default=False,
+                        help="run any command without prompting (skips the "
+                             "safe-command guard; ask_user still prompts)")
     parser.add_argument("--json-events", action="store_true", default=False,
                         help="speak newline-delimited JSON on stdio (used by the TUI frontend)")
     parsed = parser.parse_args()
@@ -159,6 +162,8 @@ if __name__ == "__main__":
 
     if memoryless:
         print(dim("[memoryless mode: memory tools disabled]"))
+    if parsed.unguarded:
+        print(dim("[unguarded mode: commands run without prompting]"))
     tools, system_content = build_tools(memoryless)
 
     messages = [
@@ -395,7 +400,7 @@ if __name__ == "__main__":
                     break
 
                 for call in msg.tool_calls:
-                    output = handle_tool_call(call)
+                    output = handle_tool_call(call, unguarded=parsed.unguarded)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call.id,

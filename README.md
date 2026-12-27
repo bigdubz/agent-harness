@@ -72,6 +72,7 @@ python localhost.py my-chat
 # flags
 python localhost.py -m   # memoryless: no memory tools, temp-chat system prompt
 python localhost.py -t   # temporary: nothing saved to chats/
+python localhost.py -u   # unguarded: run any command without prompting
 python localhost.py --no-budget   # never compact (raw history forever)
 ```
 

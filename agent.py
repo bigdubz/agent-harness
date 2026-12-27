@@ -77,12 +77,15 @@ def _stdin_confirm(command, reason, working_dir, timeout) -> str:
         return "n"
 
 
-def handle_tool_call(call, confirm=None, ask=None, notify=None) -> str:
+def handle_tool_call(call, confirm=None, ask=None, notify=None,
+                     unguarded=False) -> str:
     """Execute one tool call and return the output string.
 
     confirm/ask replace the stdin prompts for the run_command guard and
     ask_user; defaults read stdin, which is right for the CLI.
     notify replaces the "[...]" progress prints; defaults print them.
+    unguarded (--unguarded) skips the safe-command guard entirely: every
+    run_command executes without prompting (ask_user still prompts).
     """
     if confirm is None:
         confirm = _stdin_confirm
@@ -154,7 +157,11 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None) -> str:
         wd = args.get("working_dir", None)
         timeout = args.get("timeout_seconds", 30)
 
-        if run_command.is_safe(cmd):
+        if unguarded:
+            output = run_command.run_command(cmd, wd, timeout)
+            where = f" in {wd}" if wd else ""
+            say(f"ran a command: {cmd}{where} with {timeout}s timeout")
+        elif run_command.is_safe(cmd):
             output = run_command.run_command(cmd, wd, timeout)
         else:
             answer = confirm(cmd, reason, wd, timeout).strip().lower()
