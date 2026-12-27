@@ -1,6 +1,8 @@
 import os
 import signal
 import subprocess
+import threading
+import time
 
 SAFE_COMMANDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "awk", "ls", "pwd",
@@ -307,14 +309,24 @@ def _kill_tree(proc: subprocess.Popen):
         )
         proc.kill()
     else:
+        # start_new_session made the child the group leader, so its pgid
+        # == proc.pid — no getpgid() (it fails once the leader is reaped,
+        # and the group outlives it as long as members do)
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
             proc.kill()
 
 
 def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30) -> str:
-    """Run a shell command on the local machine and return its output."""
+    """Run a shell command on the local machine and return its output.
+
+    Deliberately does NOT use communicate(): that waits for pipe EOF,
+    which needs every write-handle holder dead — a lingering child
+    (e.g. a game the script launched) would hold the call open for the
+    full timeout even after the command itself finished. Instead: reader
+    threads collect output, we poll the process, and on exit (or
+    deadline) kill the tree and drain what's already buffered."""
     if working_dir is not None:
         if not os.path.isdir(working_dir):
             return f"[ERROR] working_dir not found or not a directory: {working_dir}"
@@ -326,23 +338,55 @@ def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30
             cwd=working_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             start_new_session=(os.name != "nt"),  # own process group, killable as a unit
         )
     except OSError as e:
         return f"[ERROR] could not start command: {e}"
 
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        _kill_tree(proc)
-        stdout, _ = proc.communicate()  # pipes are closed now; returns promptly
-        partial = (stdout or "").strip()
+    out: list[str] = []
+    err: list[str] = []
+
+    def _drain(fh, sink):
+        # os.read, NOT fh.read(): text-mode read(n) blocks until n chars
+        # or EOF; os.read returns whatever is available right now
+        try:
+            while True:
+                chunk = os.read(fh.fileno(), 4096)
+                if not chunk:
+                    break
+                sink.append(chunk.decode("utf-8", "replace"))
+        except OSError:  # fd closed under us
+            pass
+
+    readers = [
+        threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
+    ]
+    for t in readers:
+        t.start()
+
+    deadline = time.monotonic() + timeout_seconds
+    timed_out = False
+    while proc.poll() is None:
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        time.sleep(0.05)
+
+    _kill_tree(proc)  # done (or overdue): close any lingering pipe holders
+    for t in readers:
+        t.join(2)  # a handle-holder outside the tree shouldn't hang us
+        # (daemon threads; if stuck, we proceed with what was collected)
+
+    if timed_out:
+        partial = "".join(out).strip()
         tag = f"[TIMEOUT after {timeout_seconds}s, command killed]"
         return f"{tag}\n{partial}" if partial else tag
 
-    output = (stdout or "").strip()
-    if stderr:
+    stdout = "".join(out)
+    stderr = "".join(err)
+    output = stdout.strip()
+    if stderr.strip():
         output += ("\n" if output else "") + f"[STDERR]\n{stderr.strip()}"
     if proc.returncode != 0:
         output = f"[EXIT CODE {proc.returncode}]\n{output}"
