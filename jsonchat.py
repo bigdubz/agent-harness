@@ -358,6 +358,7 @@ def _generate(b: Backend, messages, tools, t0: float,
     inner loop of localhost.py's CLI mode, with events instead of prints."""
     ctx_total = None
     connection_lost = False
+    compacted_once = False
 
     while True:
         timings = None
@@ -481,7 +482,20 @@ def _generate(b: Backend, messages, tools, t0: float,
                     final = stream.get_final_completion()
 
         except BadRequestError as exc:
-            # prompt exceeded the context window; trim oldest and retry
+            # prompt exceeded the context window. first try the cheap bake:
+            # one destructive compaction per turn (with backup). only if
+            # that trims nothing — or the retry still overflows — does
+            # handle_overflow start popping oldest messages
+            if (not compacted_once and compact and chat_name
+                    and not temporary):
+                compacted_once = True
+                path, baked = compact_chat(chat_name, messages,
+                                           system_content)
+                b.emit(type="status",
+                       text=f"context overflow: compacted ({baked} messages "
+                            f"stubbed), backup at {path}")
+                if baked:
+                    continue
             trimmed = handle_overflow(messages, exc)
             if trimmed is None:
                 raise
@@ -566,7 +580,11 @@ def _generate(b: Backend, messages, tools, t0: float,
                 return
             used = ctx_total + gen_tokens
             b.emit(type="context", used=used, total=localhost.CONTEXT_SIZE)
+            # (not compacted_once: this turn may have already compacted on
+            # overflow — re-baking would clobber the backup with a stubbed
+            # copy)
             if (compact and chat_name and not temporary
+                    and not compacted_once
                     and needs_compaction(used, localhost.CONTEXT_SIZE)):
                 path, baked = compact_chat(chat_name, messages,
                                            system_content, used)

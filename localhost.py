@@ -208,6 +208,7 @@ if __name__ == "__main__":
 
             quit_requested = False
             connection_lost = False
+            compacted_once = False
 
             while True:
                 timings = None
@@ -310,8 +311,21 @@ if __name__ == "__main__":
                             final = stream.get_final_completion()
 
                 except BadRequestError as exc:
-                    # prompt itself exceeded the context window;
-                    # agent.handle_overflow drops oldest messages and tells us to retry
+                    # prompt itself exceeded the context window. first try
+                    # the cheap bake: one destructive compaction per turn
+                    # (with backup). only if that trims nothing — or the
+                    # retry still overflows — does handle_overflow start
+                    # popping oldest messages
+                    if (not compacted_once and not parsed.no_budget
+                            and chat_name and not temporary):
+                        compacted_once = True
+                        path, baked = compact_chat(chat_name, messages,
+                                                   system_content)
+                        print(dim(f"\n  [context overflow: compacted "
+                                  f"({baked} messages stubbed), backup at "
+                                  f"{path}]"))
+                        if baked:
+                            continue
                     trimmed = handle_overflow(messages, exc)
                     if trimmed is None:
                         raise
@@ -395,7 +409,10 @@ if __name__ == "__main__":
             if ctx_total:
                 print(dim(f"\n  context: {format_usage(ctx_total)}"))
                 # destructive compaction once the window is (mostly) full
+                # (skipped if this turn already compacted on overflow —
+                # re-baking would clobber the backup with a stubbed copy)
                 if (chat_name and not temporary and not parsed.no_budget
+                        and not compacted_once
                         and needs_compaction(ctx_total, CONTEXT_SIZE)):
                     path, baked = compact_chat(chat_name, messages,
                                                system_content, ctx_total)
