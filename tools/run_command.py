@@ -1,6 +1,7 @@
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -331,6 +332,17 @@ def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30
         if not os.path.isdir(working_dir):
             return f"[ERROR] working_dir not found or not a directory: {working_dir}"
 
+    # stdin: keep inheriting a console (interactive commands keep working),
+    # but hand an open pipe its own null stdin. On windows a child that
+    # inherits a piped parent stdin (the TUI's command pipe) parks in its
+    # startup stream flush — SetFilePointerEx -> NtQueryInformationFile on
+    # the pipe blocks forever while a reader thread has a pending ReadFile
+    # on it — so `py ...` children never exit and every call times out.
+    try:
+        inherit_stdin = sys.stdin is not None and sys.stdin.isatty()
+    except (ValueError, OSError):
+        inherit_stdin = False
+
     try:
         proc = subprocess.Popen(
             command,
@@ -338,6 +350,7 @@ def run_command(command: str, working_dir: str = None, timeout_seconds: int = 30
             cwd=working_dir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            stdin=None if inherit_stdin else subprocess.DEVNULL,
             start_new_session=(os.name != "nt"),  # own process group, killable as a unit
         )
     except OSError as e:
