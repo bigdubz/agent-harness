@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import re
@@ -53,6 +54,26 @@ def _fallback_urllib(url: str, raw_html: bool) -> str:
     return page if raw_html else strip_html_noise(page)
 
 
+def _read_local(path: str, raw_html: bool, max_chars: int, offset: int) -> str:
+    """Read a local path through the same window/truncation semantics as
+    the web path: files return their content, directories list entries."""
+    resolved = os.path.abspath(os.path.expanduser(path))
+    if os.path.isdir(resolved):
+        try:
+            entries = sorted(os.listdir(resolved))
+        except OSError as exc:
+            return json.dumps({"error": f"Failed to list {resolved}: {exc}"})
+        listed = "\n".join(e + ("/" if os.path.isdir(os.path.join(resolved, e)) else "")
+                           for e in entries)
+        return _window(listed or "(empty directory)", offset, max_chars)
+    try:
+        with open(resolved, encoding="utf-8", errors="replace") as f:
+            content = f.read()
+    except OSError as exc:
+        return json.dumps({"error": f"Failed to read {resolved}: {exc}"})
+    return _window(content if raw_html else strip_html_noise(content), offset, max_chars)
+
+
 def _window(text: str, offset: int, max_chars: int) -> str:
     offset = max(0, offset)
     if offset >= len(text):
@@ -71,8 +92,14 @@ def fetch_source(url: str, max_chars: int = 15000, offset: int = 0, raw_html: bo
     clean = (url or "").strip()
     parsed = urlparse(clean)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        # not a web URL — read it from disk if it looks like a path:
+        # file:// URLs, or a path that exists (relative to cwd included)
+        path = clean[len("file://"):] if clean.startswith("file://") else clean
+        if path and os.path.exists(os.path.expanduser(path.split("#")[0].split("?")[0])):
+            return _read_local(path, raw_html, max_chars, offset)
         return json.dumps({
-            "error": "Invalid URL. Provide a full http:// or https:// URL."
+            "error": "Invalid URL. Provide a full http:// or https:// URL, "
+                     "a file:// URL, or a path that exists on disk."
         })
 
     if raw_html:
