@@ -11,6 +11,9 @@ use std::sync::mpsc::{self, Receiver};
 pub enum Event {
     Hello {
         chat_name: String,
+        /// -t chat: ctrl+s saves it as temp_chat_NNN instead of vanishing
+        #[serde(default)]
+        temporary: bool,
     },
     Status {
         text: String,

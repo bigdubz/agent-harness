@@ -705,6 +705,8 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
         ComposerMode::Chat => {
             if app.focus_transcript {
                 "k/j select · enter expand/collapse · +/- all · home/end · tab: composer"
+            } else if app.temporary {
+                "enter send · ctrl+g newline · tab: transcript · ctrl+s save · ctrl+c quit"
             } else {
                 "enter send · ctrl+g newline · tab: transcript · ctrl+c quit"
             }

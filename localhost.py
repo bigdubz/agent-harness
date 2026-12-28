@@ -11,8 +11,8 @@ import threading
 import urllib.request
 
 from tools import read_memory
-from agent import (handle_tool_call, handle_overflow,
-                   load_chat, save_chat, next_chat_name)
+from agent import (handle_tool_call, handle_overflow, attach_images,
+                   load_chat, save_chat, next_chat_name, next_temp_chat_name)
 from context_view import compact_chat, needs_compaction
 from tool_schemas import TOOLS
 from style import StreamFormatter, dim
@@ -209,7 +209,7 @@ if __name__ == "__main__":
                     user_input = "quit"
             if not user_input or user_input.lower() in {"exit", "quit"}:
                 break
-            messages.append({"role": "user", "content": user_input})
+            messages.append({"role": "user", "content": attach_images(user_input)})
 
             quit_requested = False
             connection_lost = False
@@ -426,7 +426,17 @@ if __name__ == "__main__":
 
     finally:
         if temporary:
-            print(dim("\n[temporary chat, not saved]"))
+            # "no wait, i want to KEEP this one" — offer to save before vanishing
+            try:
+                ans = input(dim("\nsave this chat? [y/N] ")).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                ans = ""
+            if ans in {"y", "yes"}:
+                name = next_temp_chat_name()
+                path = save_chat(name, messages, ctx_total=last_ctx_total)
+                print(dim(f"[saved chat '{name}' to {path}]"))
+            else:
+                print(dim("\n[temporary chat, not saved]"))
         elif chat_name:
             path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
             print(dim(f"\n[saved chat '{chat_name}' to {path}]"))

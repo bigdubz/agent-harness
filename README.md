@@ -79,6 +79,11 @@ python localhost.py --no-budget   # never compact (raw history forever)
 `-t` and a chat name don't combine (a resumed chat would never be saved
 back), so that's a parser error.
 
+Temporary chats can still be kept: the CLI asks "save this chat? [y/N]"
+on exit, and in chatui `ctrl+s` saves it as `temp_chat_NNN.json`
+(repeatable — the same file gets refreshed; quitting saves again). Saved
+temp chats resume like any other.
+
 In the chat: type a message and send with an empty line; first empty line
 quits. `ctrl-C` exits, enter during generation interrupts it.
 

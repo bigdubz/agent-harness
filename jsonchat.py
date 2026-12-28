@@ -55,6 +55,9 @@ stdin commands (one json object per line):
     {"cmd":"answer","id":...,"text":...}      ask_user answer
     {"cmd":"interrupt"}              cancel the generation (esc)
     {"cmd":"quit"}                   save + exit (ctrl-c); stdin EOF also quits
+    {"cmd":"save"}                   save a temporary chat as temp_chat_NNN (ctrl+s);
+                                     repeatable — the same file is refreshed, and
+                                     quitting saves it again so nothing is lost
 
 Guard/ask prompts also ping discord (send_to.ping); a discord DM reply to
 the ping answers the prompt too — first of {tui, discord} to answer wins
@@ -73,7 +76,8 @@ import localhost
 from localhost import client, build_tools
 from context_view import compact_chat, needs_compaction
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
-                   next_chat_name, serialize_message)
+                   next_chat_name, next_temp_chat_name, serialize_message,
+                   attach_images)
 from tools.send_to import ping, discord_reply
 
 
@@ -316,6 +320,7 @@ def run(parsed) -> int:
 
     threading.Thread(target=b.reader, daemon=True).start()
 
+    saved_temp = None  # temp chat kept via ctrl+s; refreshed on quit
     try:
         while True:
             cmd = b.cmds.get()  # blocks until the next command arrives
@@ -323,6 +328,18 @@ def run(parsed) -> int:
                 cmd = b.cmds.get()
             if cmd.get("cmd") == "quit":
                 break
+            if cmd.get("cmd") == "save":
+                if not temporary:
+                    b.emit(type="status",
+                           text="not a temporary chat, nothing to save")
+                else:
+                    if saved_temp is None:
+                        saved_temp = next_temp_chat_name()
+                    path = save_chat(saved_temp, messages,
+                                     ctx_total=last_ctx_total)
+                    b.emit(type="status",
+                           text=f"saved chat '{saved_temp}' to {path}")
+                continue
             user_text = (cmd.get("text") or "").strip()
             if not user_text:
                 continue
@@ -330,7 +347,7 @@ def run(parsed) -> int:
                 break
             b.emit(type="user", text=user_text)
             b.emit(type="turn_start")
-            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "user", "content": attach_images(user_text)})
             ctx_total = _generate(b, messages, tools, time.monotonic(),
                                   system_content,
                                   chat_name=chat_name, temporary=temporary,
@@ -343,7 +360,14 @@ def run(parsed) -> int:
         pass
     finally:
         if temporary:
-            b.emit(type="status", text="temporary chat, not saved")
+            if saved_temp is not None:
+                # keep it fresh: anything said after the last ctrl+s
+                path = save_chat(saved_temp, messages,
+                                 ctx_total=last_ctx_total)
+                b.emit(type="status",
+                       text=f"saved chat '{saved_temp}' to {path}")
+            else:
+                b.emit(type="status", text="temporary chat, not saved")
         elif chat_name:
             path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
             b.emit(type="status", text=f"saved chat '{chat_name}' to {path}")

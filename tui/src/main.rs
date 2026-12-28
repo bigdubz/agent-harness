@@ -98,6 +98,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
     // global
     match key.code {
         KeyCode::Char('c') if ctrl => return app.request_quit(),
+        KeyCode::Char('s') if ctrl && app.temporary => {
+            return app.request_save()
+        }
         KeyCode::Char('g') if ctrl => return app.newline(),
         KeyCode::Tab => return app.toggle_focus(),
         KeyCode::Esc => {

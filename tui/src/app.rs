@@ -83,6 +83,8 @@ pub struct App {
     pub progress: Option<String>,
     pub ctx: Option<(u64, u64)>,
     pub chat_name: String,
+    /// true in a -t chat: ctrl+s becomes available (saves as temp_chat_NNN)
+    pub temporary: bool,
     /// last turn's "pp: … | tg: …" line, shown in the footer
     pub last_stats: Option<String>,
     pub done: bool,
@@ -123,6 +125,7 @@ impl App {
             progress: None,
             ctx: None,
             chat_name: String::new(),
+            temporary: false,
             last_stats: None,
             done: false,
             quit_sent: false,
@@ -259,6 +262,12 @@ impl App {
 
     pub fn interrupt(&mut self) {
         self.backend.send(serde_json::json!({"cmd": "interrupt"}));
+    }
+
+    /// ctrl+s in a -t chat: save it as temp_chat_NNN (repeatable; the
+    /// backend refreshes the same file)
+    pub fn request_save(&mut self) {
+        self.backend.send(serde_json::json!({"cmd": "save"}));
     }
 
     pub fn submit(&mut self) {
@@ -437,7 +446,10 @@ impl App {
 
     pub fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Hello { chat_name } => self.chat_name = chat_name,
+            Event::Hello { chat_name, temporary } => {
+                self.chat_name = chat_name;
+                self.temporary = temporary;
+            }
             Event::Status { text } => self.push(Item {
                 kind: ItemKind::Status(text),
             }),

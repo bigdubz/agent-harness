@@ -10,7 +10,9 @@ The run_command guard and ask_user read stdin by default. Non-CLI consumers
   ask(question) -> str                                     (user's answer)
 """
 
+import base64
 import json
+import mimetypes
 import re
 from pathlib import Path
 
@@ -20,6 +22,33 @@ from openai import BadRequestError
 
 
 CHATS_DIR = Path(__file__).resolve().parent / "chats"
+
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def attach_images(text: str):
+    """Build multimodal message content: tokens that resolve to an existing
+    image file (optionally @-prefixed) become image_url data-url parts; the
+    rest stays as a text part. Returns a plain str when there are no images."""
+    parts, leftover = [], []
+    for tok in text.split():
+        # trailing punctuation ("look at ~/x.png, nice") would break the ext check
+        path = Path(tok.rstrip(",.!?;:").lstrip("@")).expanduser()
+        ext = path.suffix.lower()
+        if ext in IMAGE_EXTS and path.is_file():
+            mime = mimetypes.guess_type(path.name)[0] or "image/png"
+            data = base64.b64encode(path.read_bytes()).decode()
+            parts.append({"type": "image_url",
+                          "image_url": {"url": f"data:{mime};base64,{data}"}})
+        else:
+            leftover.append(tok)
+    if not parts:
+        return text
+    rest = " ".join(leftover)
+    if rest:
+        parts.append({"type": "text", "text": rest})
+    return parts
 
 
 def _condense_section(md, budget=400):
@@ -228,6 +257,16 @@ def next_chat_name() -> str:
     while (CHATS_DIR / f"chat_{n:03d}.json").exists():
         n += 1
     return f"chat_{n:03d}"
+
+
+def next_temp_chat_name() -> str:
+    """Return the next sequential temporary-chat name: temp_chat_001, ...
+    (separate counter from chat_NNN so saved -t chats stay distinguishable)"""
+    CHATS_DIR.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (CHATS_DIR / f"temp_chat_{n:03d}.json").exists():
+        n += 1
+    return f"temp_chat_{n:03d}"
 
 
 def save_chat(name: str, messages: list, ctx_total: int | None = None):
