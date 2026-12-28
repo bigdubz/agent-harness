@@ -12,12 +12,25 @@ SEARCH_SCRIPT = str(Path(__file__).resolve().parent / "do_search.py")
 
 
 def run_search_file(query: str) -> str:
-    proc = subprocess.run(
-        [sys.executable, SEARCH_SCRIPT, query],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # same stdin fix as run_command: the child is python, and on windows a
+    # child that inherits an open piped stdin parks in its startup stream
+    # flush while the parent's reader thread has a pending ReadFile on it
+    # (the TUI's command pipe). keep a console stdin, null everything else.
+    try:
+        inherit_stdin = sys.stdin is not None and sys.stdin.isatty()
+    except (ValueError, OSError):
+        inherit_stdin = False
+    try:
+        proc = subprocess.run(
+            [sys.executable, SEARCH_SCRIPT, query],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=None if inherit_stdin else subprocess.DEVNULL,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return "[]"
     return proc.stdout.strip() or "[]"
 
 
