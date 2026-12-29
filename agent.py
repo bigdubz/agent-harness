@@ -13,6 +13,7 @@ The run_command guard and ask_user read stdin by default. Non-CLI consumers
 import base64
 import json
 import mimetypes
+import os
 import re
 from pathlib import Path
 
@@ -27,6 +28,14 @@ CHATS_DIR = Path(__file__).resolve().parent / "chats"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 
+def expand_path(tok: str) -> Path:
+    """Path(tok).expanduser() but never raises: py3.13+ blew up with
+    RuntimeError on ~unknownuser ("Could not determine home directory"),
+    which killed the jsonchat child when a chat contained e.g. ~/nope/x.
+    os.path.expanduser leaves ~user as-is when the user lookup fails."""
+    return Path(os.path.expanduser(tok))
+
+
 def attach_images(text: str):
     """Build multimodal message content: tokens that resolve to an existing
     image file (optionally @-prefixed) become image_url data-url parts; the
@@ -34,7 +43,7 @@ def attach_images(text: str):
     parts, leftover = [], []
     for tok in text.split():
         # trailing punctuation ("look at ~/x.png, nice") would break the ext check
-        path = Path(tok.rstrip(",.!?;:").lstrip("@")).expanduser()
+        path = expand_path(tok.rstrip(",.!?;:").lstrip("@"))
         ext = path.suffix.lower()
         if ext in IMAGE_EXTS and path.is_file():
             mime = mimetypes.guess_type(path.name)[0] or "image/png"

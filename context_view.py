@@ -46,7 +46,7 @@ import shlex
 from pathlib import Path
 
 from tools.read_memory import MANDATORY_SECTIONS
-from agent import CHATS_DIR, serialize_message
+from agent import CHATS_DIR, serialize_message, expand_path
 
 REPO_ROOT = Path(__file__).resolve().parent
 BACKUPS_DIR = CHATS_DIR / "backups"
@@ -442,14 +442,14 @@ def _read_paths(args: str, working_dir: str = "") -> list[str]:
     base = REPO_ROOT
     m = _CD_PREFIX_RE.match(cmd)
     if m:
-        cand = Path(m.group(1)).expanduser()
+        cand = expand_path(m.group(1))
         if not cand.is_absolute():
             cand = base / cand
         if cand.is_dir():
             base = cand
         cmd = cmd[m.end():]
     elif working_dir:
-        cand = Path(working_dir).expanduser()
+        cand = expand_path(working_dir)
         base = cand if cand.is_dir() else REPO_ROOT
     cmd = re.split(r"[|>]", cmd)[0]          # first segment only
     try:
@@ -462,7 +462,7 @@ def _read_paths(args: str, working_dir: str = "") -> list[str]:
     for tok in tokens[1:]:
         if not tok or tok.startswith("-"):
             continue
-        p = Path(tok).expanduser()
+        p = expand_path(tok)
         if not p.is_absolute():
             p = base / p
         if p.is_file():
