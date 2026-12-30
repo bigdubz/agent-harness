@@ -33,7 +33,11 @@ stdout events (one json object per line, tagged by "type"):
                                               (summed onto the group's
                                               header); saved as "tool_times"
                                               on the assistant message
-    stats         {text}                      pp/tg timings line
+    stats         {text}                      pp/tg timings line — updated
+                                              live during the turn (strata:
+                                              /status poller; llama-server:
+                                              per-chunk tg), official final
+                                              line overwrites at the end
     context       {used, total}               context usage: live during a
                                               turn (prompt processing + each
                                               generated token) and after a reply
@@ -412,6 +416,7 @@ def _generate(b: Backend, messages, tools, t0: float,
                 phase = None
                 last_prog = 0.0
                 last_ctx = 0.0
+                last_stats = 0.0
                 tool_seen: set[int] = set()
                 first = True
                 final = None
@@ -422,17 +427,33 @@ def _generate(b: Backend, messages, tools, t0: float,
                 # while it decodes instead. llama-server keeps the timings
                 # path (no /status endpoint -> SERVER_HAS_STATUS false).
                 status_stop = threading.Event()
+                # last pp rate from the prompt_progress chunks (tokens per
+                # second), for the live pp/tg footer line
+                live_pp = [None]
 
                 def poll_status():
                     while not status_stop.is_set():
                         status_stop.wait(0.75)
                         st = localhost.fetch_server_status()
-                        if st and st.get("busy"):
-                            used = ((st.get("prompt_tokens") or 0)
-                                    + (st.get("generated") or 0))
-                            if used:
-                                b.emit(type="context", used=used,
-                                       total=localhost.CONTEXT_SIZE)
+                        if not st or not st.get("busy"):
+                            continue
+                        used = ((st.get("prompt_tokens") or 0)
+                                + (st.get("generated") or 0))
+                        if used:
+                            b.emit(type="context", used=used,
+                                   total=localhost.CONTEXT_SIZE)
+                        # live pp/tg line: pp from the prompt_progress
+                        # chunks, tg from /status. the official final line
+                        # (from the last chunk's timings) overwrites this
+                        # at the end of the turn
+                        pp = live_pp[0]
+                        tg = st.get("tokens_per_s")
+                        if pp is not None or tg:
+                            pp_str = (f"pp: {pp:.1f} t/s"
+                                      if pp is not None else "pp: n/a")
+                            tg_str = (f"tg: {tg:.1f} t/s" if tg
+                                      else "tg: n/a")
+                            b.emit(type="stats", text=f"{pp_str} | {tg_str}")
 
                 if localhost.SERVER_HAS_STATUS:
                     threading.Thread(target=poll_status,
@@ -453,6 +474,11 @@ def _generate(b: Backend, messages, tools, t0: float,
                                 total = pp.get("total", 0)
                                 if total:
                                     ctx_total = total
+                                    # pp rate for the live footer line
+                                    # (processed / elapsed so far)
+                                    t_ms = pp.get("time_ms") or 0
+                                    if t_ms > 0:
+                                        live_pp[0] = pp.get("processed", 0) / (t_ms / 1000.0)
                                     now = time.time()
                                     if now - last_prog > 0.1:
                                         last_prog = now
@@ -481,6 +507,21 @@ def _generate(b: Backend, messages, tools, t0: float,
                                         b.emit(type="context",
                                                used=ctx_total + n_gen,
                                                total=localhost.CONTEXT_SIZE)
+                                # llama-server has no /status: the per-chunk
+                                # timings carry a live tg rate, so show it
+                                # (throttled). on strata this block only
+                                # fires on the final chunk, where the
+                                # post-turn stats line covers it anyway
+                                tg_now = chunk_timings.get("predicted_per_second")
+                                if tg_now:
+                                    now = time.time()
+                                    if now - last_stats > 1.0:
+                                        last_stats = now
+                                        pp_str = (f"pp: {live_pp[0]:.1f} t/s"
+                                                  if live_pp[0] is not None
+                                                  else "pp: n/a")
+                                        b.emit(type="stats",
+                                               text=f"{pp_str} | tg: {tg_now:.1f} t/s")
 
                             if chunk.choices:
                                 delta = chunk.choices[0].delta
