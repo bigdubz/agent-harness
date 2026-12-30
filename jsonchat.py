@@ -416,6 +416,27 @@ def _generate(b: Backend, messages, tools, t0: float,
                 first = True
                 final = None
                 interrupted = False
+                # strata sends timings only on the FINAL chunk (it ignores
+                # timings_per_token), so the per-chunk live-ctx update below
+                # never fires there — feed the footer counter from /status
+                # while it decodes instead. llama-server keeps the timings
+                # path (no /status endpoint -> SERVER_HAS_STATUS false).
+                status_stop = threading.Event()
+
+                def poll_status():
+                    while not status_stop.is_set():
+                        status_stop.wait(0.75)
+                        st = localhost.fetch_server_status()
+                        if st and st.get("busy"):
+                            used = ((st.get("prompt_tokens") or 0)
+                                    + (st.get("generated") or 0))
+                            if used:
+                                b.emit(type="context", used=used,
+                                       total=localhost.CONTEXT_SIZE)
+
+                if localhost.SERVER_HAS_STATUS:
+                    threading.Thread(target=poll_status,
+                                     daemon=True).start()
                 try:
                     for event in stream:
                         if b.interrupt.is_set():
@@ -504,6 +525,8 @@ def _generate(b: Backend, messages, tools, t0: float,
                     # context/token limit hit mid-response; keep what was generated
                     final = stream.current_completion_snapshot
                     b.emit(type="status", text="length limit reached, using partial response")
+                finally:
+                    status_stop.set()
 
                 b.interrupt.clear()
                 if final is None:
@@ -550,6 +573,14 @@ def _generate(b: Backend, messages, tools, t0: float,
             close_thinking()
 
         msg = final.choices[0].message
+
+        # strata skips prompt_progress on small/cached prompts, so ctx_total
+        # can be unset even though the server reported usage — fall back to
+        # the usage block so the final counter and the saved ctx survive
+        usage_fb = getattr(final, "usage", None)
+        if ctx_total is None and usage_fb is not None \
+                and getattr(usage_fb, "prompt_tokens", None):
+            ctx_total = usage_fb.prompt_tokens
 
         # the SDK's stream accumulator concatenates role deltas, and
         # llama-server sends a role delta on every progress partial

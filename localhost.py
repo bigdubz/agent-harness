@@ -49,7 +49,22 @@ def get_context_size():
         return None
 
 
+def fetch_server_status():
+    """One live /status snapshot from strata (busy/phase/prompt_tokens/
+    generated/tokens_per_s/tail). None when the endpoint is missing
+    (llama-server doesn't have it) or unreachable."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/status", timeout=1) as resp:
+            st = json.loads(resp.read())
+        if isinstance(st, dict) and "generated" in st and "busy" in st:
+            return st
+    except Exception:
+        pass
+    return None
+
+
 CONTEXT_SIZE = get_context_size()
+SERVER_HAS_STATUS = fetch_server_status() is not None
 
 
 def build_tools(memoryless: bool):
@@ -355,6 +370,16 @@ if __name__ == "__main__":
 
                 print()
                 msg = final.choices[0].message
+
+                # strata skips prompt_progress on small/cached prompts, so
+                # ctx_total can be unset even though the server reported
+                # usage — fall back to the usage block so the after-reply
+                # context line (and compaction trigger) still fire
+                usage_fb = getattr(final, "usage", None)
+                if ctx_total is None and usage_fb is not None \
+                        and getattr(usage_fb, "prompt_tokens", None):
+                    ctx_total = usage_fb.prompt_tokens
+                    last_ctx_total = ctx_total
 
                 # the SDK's stream accumulator concatenates role deltas, and
                 # llama-server sends a role delta on every progress partial,
