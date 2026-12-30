@@ -296,8 +296,12 @@ def handle_overflow(messages: list, exc: BadRequestError):
     place (tool msgs travel with their assistant msg) until under the limit,
     and return (needed, avail). Returns None if it's a different error.
     Caller should retry the request after a successful trim."""
+    text = str(exc)
     m = re.search(r"request \((\d+) tokens\) exceeds the available context size \((\d+)",
-                  str(exc))
+                  text)                       # llama-server
+    if m is None:
+        m = re.search(r"prompt \((\d+) tokens\) leaves no room to answer "
+                      r"in the context \((\d+)", text)   # strata
     if m is None:
         return None
     needed, avail = int(m.group(1)), int(m.group(2))

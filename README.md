@@ -107,7 +107,13 @@ matters and replaces the fat parts with a pointer.
 5. an age budget: all but the newest 6 tool results are truncated to their head
    plus a "re-run it if you need it" pointer
 
-The chat stays raw until usage hits **90% of the window**, then it's compacted
+Rule 0 runs before those and ignores their recency guards: any single result
+bigger than **50% of the window** is cut to head + tail no matter how fresh it
+is. The recency rules assume the chat *around* a result is what fills the
+window; when the result alone is that big, popping oldest messages can't save
+the request.
+
+The chat stays raw until usage hits **95% of the window**, then it's compacted
 destructively: the pre-compaction chat is backed up to
 `chats/backups/{name}__original.json`, then the stubs replace the fat parts
 in the saved messages themselves (triggers after a reply, or on resume if the
@@ -178,7 +184,7 @@ do_search.py     ddgs search script (subprocess of web.py)
 send_to.py       discord DM via REST
 ask_user.py      mid-turn user question
 style.py         ANSI + stream markdown formatting
-context_view.py  context budget — request-time view + destructive 90% compaction
+context_view.py  context budget — request-time view + destructive compaction
 jsonchat.py      JSON-events backend for chatui
 tui/             chatui — ratatui TUI frontend (cargo crate)
 memory.md        the agent's persistent memory (gitignored)

@@ -13,7 +13,7 @@ import urllib.request
 from tools import read_memory
 from agent import (handle_tool_call, handle_overflow, attach_images,
                    load_chat, save_chat, next_chat_name, next_temp_chat_name)
-from context_view import compact_chat, needs_compaction
+from context_view import compact_chat, needs_compaction, COMPACT_AT
 from tool_schemas import TOOLS
 from style import StreamFormatter, dim
 from openai import OpenAI, LengthFinishReasonError, BadRequestError, APIConnectionError

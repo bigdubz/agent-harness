@@ -4,8 +4,8 @@ llama-server gets whatever list we hand it and manages nothing itself, so
 compaction is a harness feature. No summarizer, no second model — instead we
 track what is already in context (or no longer matters) and replace the fat
 parts with a short pointer. The rules run destructively, not per request:
-the chat stays raw until the server-reported usage hits COMPACT_AT (90%) of
-the window, then compact_chat backs it up to chats/backups/
+the chat stays raw until the server-reported usage hits COMPACT_AT of the
+window, then compact_chat backs it up to chats/backups/
 {name}__original.json and bakes the stubs into the messages themselves.
 (ContextBudget.view / savings still exist as the rule engine, used by
 compact_chat and tools/analyze_context.)
@@ -24,6 +24,13 @@ What gets replaced, cheapest information loss first:
   5. an age budget for what's left: everything except the newest
      RECENT_TOOL_RESULTS results is truncated to its head plus a pointer.
 
+Rule 0 runs before those and ignores them: any single result bigger than
+FAT_RESULT_AT of the window is cut to head + tail regardless of recency. The
+recency guards assume the chat around one result is what fills the window;
+when the result alone is that big, that assumption fails and popping the
+oldest messages can't save the request — a 1.4M-token cat leaves nothing to
+pop. See "oversized results" in dev_logs.md.
+
 Prompt cache: the view rewrites messages *in place* (nothing is removed, so
 nothing shifts), and decisions are committed in BATCHES — a decision is
 monotone (once trimmed, always trimmed) and keyed by tool_call_id / message
@@ -34,7 +41,8 @@ so BATCH_TOKENS trades re-prefill work against context size.
 
 Guards: never touch the last KEEP_RECENT messages, never touch anything
 smaller than MIN_STUB_TOKENS (a stub of a tiny result saves nothing), never
-touch user messages or assistant prose (so no tool-call group is split).
+touch user messages or assistant prose (so no tool-call group is split) —
+except the oversized-result rule, which overrides the recency guards.
 """
 
 from __future__ import annotations
@@ -56,7 +64,16 @@ KEEP_RECENT = 4              # last N messages are never touched
 RECENT_TOOL_RESULTS = 6      # newest N tool results keep their full text
 HEAD_CHARS = 300             # how much of a trimmed result survives
 BATCH_TOKENS = 6000          # commit new trim decisions at this growth
-COMPACT_AT = 0.90            # compact the chat at this fraction of the window
+COMPACT_AT = 0.95            # compact the chat at this fraction of the window
+# A single message may not eat more than this fraction of the window. The
+# recency guards above (KEEP_RECENT / RECENT_TOOL_RESULTS) exist so the model
+# keeps fresh context intact, but one fat tool result — a cat of a 40MB log, a
+# command that dumped everything — is bigger than the whole point of that
+# guard: it can overflow the request on its own, and then the recency of
+# nothing matters. Anything past the cap gets head+tail (context at both ends
+# beats a head that says nothing about the middle), and this ignores recency.
+FAT_RESULT_AT = 0.50
+FAT_TAIL_CHARS = 800         # how much of an oversized result's tail survives
 
 _REASONING_KEYS = ("reasoning_content", "reasoning")
 
@@ -94,10 +111,24 @@ def _msg_tokens(msg) -> int:
     return _est_tokens(_msg_text(msg))
 
 
+def _window_tokens() -> int | None:
+    """The context window in tokens, from the running server (None when it
+    isn't reachable or doesn't report one — then the fat-result rule idles,
+    since without a window there's no way to say a message is too big)."""
+    from localhost import CONTEXT_SIZE
+    return CONTEXT_SIZE
+
+
+def _fat_cap() -> int:
+    """Token ceiling for a single message. No known window = no ceiling."""
+    window = _window_tokens()
+    return int(window * FAT_RESULT_AT) if window else 0
+
+
 class ContextBudget:
     """The trim rule engine: collects the trim decisions for one message list
-    and builds the stubbed view. Used by compact_chat (destructive, at 90%
-    of the window) and tools/analyze_context (measurement only)."""
+    and builds the stubbed view. Used by compact_chat (destructive, at
+    COMPACT_AT of the window) and tools/analyze_context (measurement only)."""
 
     def __init__(self, chat_name: str | None = None):
         self.chat_name = chat_name
@@ -201,6 +232,15 @@ class ContextBudget:
                     if isinstance(m, dict) and m.get("role") == "tool"]
         # results old enough to be candidates: everything but the newest few
         old = tool_idx[:-RECENT_TOOL_RESULTS] if len(tool_idx) > RECENT_TOOL_RESULTS else []
+
+        # 0. oversized results: the recency guards never trim these. one
+        #    result bigger than half the window overflows the request by
+        #    itself — the chat around it is irrelevant at that point
+        fat_cap = _fat_cap()
+        for i in tool_idx:
+            if _msg_tokens(messages[i]) > fat_cap:
+                name, _ = calls.get(messages[i].get("tool_call_id"), ("?", ""))
+                claim(i, _trim_fat(messages[i], name, fat_cap))
 
         # 1. old thinking: keep only the current turn's (after the last user msg)
         turn_start = _last_user_index(messages)
@@ -315,6 +355,20 @@ def _big_enough(msg) -> bool:
     return _msg_tokens(msg) >= MIN_STUB_TOKENS
 
 
+def _trim_fat(msg, tool: str, cap: int) -> dict:
+    """Head + tail of an oversized result. The tail matters because command
+    output usually ends where the answer is (the error, the summary, the last
+    line read), so cutting only the head would keep the part nobody needed."""
+    content = msg.get("content") or ""
+    head = content[:HEAD_CHARS].rstrip()
+    tail = content[-FAT_TAIL_CHARS:].lstrip() if len(content) > HEAD_CHARS else ""
+    dropped = _est_tokens(content) - _est_tokens(head) - _est_tokens(tail)
+    note = (f"[... {tool} result was ~{_est_tokens(content)} tokens — over the "
+            f"{cap}-token ceiling for one message, {dropped} dropped "
+            f"(re-run the command, maybe piped through head/tail)]")
+    return {**msg, "content": f"{head}\n{note}\n{tail}" if tail else f"{head}\n{note}"}
+
+
 def _trim(msg, tool: str) -> dict:
     content = msg.get("content") or ""
     head = content[:HEAD_CHARS].rstrip()
@@ -367,6 +421,8 @@ def _rule_of(orig, new) -> str:
         return "old-thinking"
     content = new.get("content") if isinstance(new, dict) else None
     if isinstance(content, str):
+        if "ceiling for one message" in content:
+            return "fat-result"
         if "trimmed" in content:
             return "age-budget"
         if "already in the system prompt" in content or "memory toc" in content:

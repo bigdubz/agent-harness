@@ -78,7 +78,7 @@ from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
 
 import localhost
 from localhost import client, build_tools
-from context_view import compact_chat, needs_compaction
+from context_view import compact_chat, needs_compaction, COMPACT_AT
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
                    next_chat_name, next_temp_chat_name, serialize_message,
                    attach_images)
@@ -316,7 +316,7 @@ def run(parsed) -> int:
                 path, baked = compact_chat(chat_name, messages,
                                            system_content, last_ctx_total)
                 b.emit(type="status",
-                       text=f"context >= 90%: compacted ({baked} messages "
+                       text=f"context >= {round(COMPACT_AT * 100)}%: compacted ({baked} messages "
                             f"stubbed), backup at {path}")
         else:
             b.emit(type="status",
@@ -428,7 +428,7 @@ def _generate(b: Backend, messages, tools, t0: float,
                 # while it decodes instead. llama-server keeps the timings
                 # path (no /status endpoint -> SERVER_HAS_STATUS false).
                 status_stop = threading.Event()
-                # trips when ctx crosses 90% mid-generation: stop the
+                # trips when ctx crosses COMPACT_AT mid-generation: stop the
                 # stream, bake the compaction, resume where it left off
                 auto_stop = threading.Event()
                 # last pp rate from the prompt_progress chunks (tokens per
@@ -480,7 +480,7 @@ def _generate(b: Backend, messages, tools, t0: float,
                             final = stream.current_completion_snapshot
                             break
                         if auto_stop.is_set():
-                            # 90% ctx mid-generation: stop here, compact,
+                            # COMPACT_AT ctx mid-generation: stop here, compact,
                             # and resume on the next pass
                             auto_paused = True
                             final = stream.current_completion_snapshot
@@ -688,7 +688,7 @@ def _generate(b: Backend, messages, tools, t0: float,
         if keep_msg and msg.content:
             b.emit(type="elapsed", seconds=elapsed)
 
-        # 90% ctx hit mid-generation: the partial stays in history, bake
+        # COMPACT_AT ctx hit mid-generation: the partial stays in history, bake
         # the compaction now, and re-stream with a continue marker so the
         # model picks its own text back up instead of restarting cold
         if auto_paused:
@@ -703,14 +703,14 @@ def _generate(b: Backend, messages, tools, t0: float,
                         "content": ("[stopped for context compaction — "
                                     "rerun if you still need it]"),
                     })
-            marker = ("[context hit 90% — compacted, "
+            marker = (f"[context hit {round(COMPACT_AT * 100)}% — compacted, "
                       "continue where you left off]")
             messages.append({"role": "user", "content": marker})
             b.emit(type="user", text=marker)
             path, baked = compact_chat(chat_name, messages, system_content)
             compacted_once = True
             b.emit(type="status",
-                   text=f"context >= 90%: compacted mid-turn ({baked} "
+                   text=f"context >= {round(COMPACT_AT * 100)}%: compacted mid-turn ({baked} "
                         f"messages stubbed), continuing — backup at {path}")
             continue
 
@@ -745,7 +745,7 @@ def _generate(b: Backend, messages, tools, t0: float,
                 path, baked = compact_chat(chat_name, messages,
                                            system_content, used)
                 b.emit(type="status",
-                       text=f"context >= 90%: compacted ({baked} messages "
+                       text=f"context >= {round(COMPACT_AT * 100)}%: compacted ({baked} messages "
                             f"stubbed), backup at {path}")
 
         if interrupted:
