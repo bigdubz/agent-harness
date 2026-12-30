@@ -421,15 +421,28 @@ def _generate(b: Backend, messages, tools, t0: float,
                 first = True
                 final = None
                 interrupted = False
+                auto_paused = False
                 # strata sends timings only on the FINAL chunk (it ignores
                 # timings_per_token), so the per-chunk live-ctx update below
                 # never fires there — feed the footer counter from /status
                 # while it decodes instead. llama-server keeps the timings
                 # path (no /status endpoint -> SERVER_HAS_STATUS false).
                 status_stop = threading.Event()
+                # trips when ctx crosses 90% mid-generation: stop the
+                # stream, bake the compaction, resume where it left off
+                auto_stop = threading.Event()
                 # last pp rate from the prompt_progress chunks (tokens per
-                # second), for the live pp/tg footer line
+                # second), for the live pp/tg footer line. computed from
+                # chunk-to-chunk deltas (processed/time_ms mixes cache-served
+                # tokens into a tiny timer and reads absurd), lightly smoothed
                 live_pp = [None]
+                pp_track = [0, 0.0]  # last (processed, monotonic wall)
+
+                def auto_ok(used_now):
+                    return (localhost.CONTEXT_SIZE and compact and chat_name
+                            and not temporary and not compacted_once
+                            and needs_compaction(used_now,
+                                                 localhost.CONTEXT_SIZE))
 
                 def poll_status():
                     while not status_stop.is_set():
@@ -442,6 +455,8 @@ def _generate(b: Backend, messages, tools, t0: float,
                         if used:
                             b.emit(type="context", used=used,
                                    total=localhost.CONTEXT_SIZE)
+                            if auto_ok(used):
+                                auto_stop.set()
                         # live pp/tg line: pp from the prompt_progress
                         # chunks, tg from /status. the official final line
                         # (from the last chunk's timings) overwrites this
@@ -464,6 +479,12 @@ def _generate(b: Backend, messages, tools, t0: float,
                             interrupted = True
                             final = stream.current_completion_snapshot
                             break
+                        if auto_stop.is_set():
+                            # 90% ctx mid-generation: stop here, compact,
+                            # and resume on the next pass
+                            auto_paused = True
+                            final = stream.current_completion_snapshot
+                            break
                         if event.type == "chunk":
                             chunk = event.chunk
                             extra = getattr(chunk, "model_extra", None) or {}
@@ -475,10 +496,17 @@ def _generate(b: Backend, messages, tools, t0: float,
                                 if total:
                                     ctx_total = total
                                     # pp rate for the live footer line
-                                    # (processed / elapsed so far)
-                                    t_ms = pp.get("time_ms") or 0
-                                    if t_ms > 0:
-                                        live_pp[0] = pp.get("processed", 0) / (t_ms / 1000.0)
+                                    processed = pp.get("processed", 0)
+                                    wall = time.monotonic()
+                                    last_p, last_w = pp_track
+                                    if wall > last_w and processed >= last_p:
+                                        rate = ((processed - last_p)
+                                                / (wall - last_w))
+                                        if rate > 0:
+                                            live_pp[0] = (rate if live_pp[0] is None
+                                                          else 0.7 * live_pp[0]
+                                                          + 0.3 * rate)
+                                    pp_track[0], pp_track[1] = processed, wall
                                     now = time.time()
                                     if now - last_prog > 0.1:
                                         last_prog = now
@@ -507,6 +535,8 @@ def _generate(b: Backend, messages, tools, t0: float,
                                         b.emit(type="context",
                                                used=ctx_total + n_gen,
                                                total=localhost.CONTEXT_SIZE)
+                                    if auto_ok(ctx_total + n_gen):
+                                        auto_stop.set()
                                 # llama-server has no /status: the per-chunk
                                 # timings carry a live tg rate, so show it
                                 # (throttled). on strata this block only
@@ -657,6 +687,21 @@ def _generate(b: Backend, messages, tools, t0: float,
         # interrupted with nothing generated -> drop the empty partial entirely
         if keep_msg and msg.content:
             b.emit(type="elapsed", seconds=elapsed)
+
+        # 90% ctx hit mid-generation: the partial stays in history, bake
+        # the compaction now, and re-stream with a continue marker so the
+        # model picks its own text back up instead of restarting cold
+        if auto_paused:
+            marker = ("[context hit 90% — compacted, "
+                      "continue where you left off]")
+            messages.append({"role": "user", "content": marker})
+            b.emit(type="user", text=marker)
+            path, baked = compact_chat(chat_name, messages, system_content)
+            compacted_once = True
+            b.emit(type="status",
+                   text=f"context >= 90%: compacted mid-turn ({baked} "
+                        f"messages stubbed), continuing — backup at {path}")
+            continue
 
         # the final context update should include what was just generated,
         # matching the live counter shown during the generation
