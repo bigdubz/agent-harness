@@ -413,6 +413,16 @@ if __name__ == "__main__":
                     print(dim(f"\n{pp_str} | {tg_str}"))
 
                 if interrupt is not None:
+                    # close any tool call caught mid-flight: a dangling
+                    # tool_call makes the model hallucinate the output as
+                    # if the tool had run
+                    if keep_msg:
+                        for call in msg.tool_calls or []:
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": "[interrupted before running]",
+                            })
                     if interrupt.strip():
                         print(f"You: {interrupt.strip()}")
                         pending_input = interrupt.strip()

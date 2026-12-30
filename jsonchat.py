@@ -692,6 +692,17 @@ def _generate(b: Backend, messages, tools, t0: float,
         # the compaction now, and re-stream with a continue marker so the
         # model picks its own text back up instead of restarting cold
         if auto_paused:
+            # a tool call caught mid-flight needs a result or the next
+            # request dangles — and a dangling one makes the model
+            # hallucinate the output as if the tool had run
+            if keep_msg:
+                for call in msg.tool_calls or []:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": ("[stopped for context compaction — "
+                                    "rerun if you still need it]"),
+                    })
             marker = ("[context hit 90% — compacted, "
                       "continue where you left off]")
             messages.append({"role": "user", "content": marker})
@@ -738,6 +749,15 @@ def _generate(b: Backend, messages, tools, t0: float,
                             f"stubbed), backup at {path}")
 
         if interrupted:
+            # same dangling-tool-call guard as the auto-compact path:
+            # close any call caught mid-flight before the marker
+            if keep_msg:
+                for call in msg.tool_calls or []:
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": "[interrupted before running]",
+                    })
             messages.append({"role": "user",
                              "content": "[interrupted the generation]"})
             b.emit(type="user", text="[interrupted the generation]")
