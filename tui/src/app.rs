@@ -721,14 +721,14 @@ impl App {
                 self.confirm_info = Some(banner);
                 self.ask_info = None;
                 self.clear_composer();
-                self.focus_transcript = false;
+                // focus stays where it is: an enter mid-prompt should
+                // expand/collapse the selected block, not reject
             }
             Event::AskUser { id, question } => {
                 self.mode = ComposerMode::Ask(id);
                 self.ask_info = Some(question);
                 self.confirm_info = None;
                 self.clear_composer();
-                self.focus_transcript = false;
             }
             Event::Resolved { id } => {
                 // the prompt was answered somewhere else (discord) — drop
