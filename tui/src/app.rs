@@ -446,7 +446,10 @@ impl App {
 
     pub fn apply(&mut self, ev: Event) {
         match ev {
-            Event::Hello { chat_name, temporary } => {
+            Event::Hello {
+                chat_name,
+                temporary,
+            } => {
                 self.chat_name = chat_name;
                 self.temporary = temporary;
             }
