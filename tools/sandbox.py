@@ -12,6 +12,9 @@ writable. Writes outside the root prompt the user; reads never prompt.
 - edit_file: agent.py checks in_root() before writing and prompts outside.
 - the root is persisted with the chat (write_root key): new chats stamp
   cwd; resumed chats restore theirs (legacy chats adopt cwd on next save).
+  `/root <path>` in chatui moves it mid-chat (persists on save; the model
+  hears about the change from the user — there is no system-prompt note,
+  so nothing goes stale and the prompt cache survives root changes).
 - harness-internal writes (chats/, backups, memory.md) are exempt.
 """
 
@@ -89,14 +92,3 @@ def wrap_cmd(command: str) -> str:
             "--bind", str(root), str(root),
             "--", "/bin/sh", "-c", command]
     return shlex.join(argv)
-
-
-def scope_note() -> str:
-    """System-prompt sentence describing the sandbox (empty when inactive)."""
-    root = get_root()
-    if root is None:
-        return ""
-    return (f"\n\nFilesystem sandbox: the write root is {root} (plus the temp dir "
-            f"{temp_root()}). Everything else on disk is read-only — a write "
-            f"outside the root prompts the user for approval; reads work "
-            f"anywhere.")

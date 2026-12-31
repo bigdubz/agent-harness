@@ -65,7 +65,11 @@ escapes, and a "Read-only file system" failure re-prompts (pip install
 
 The root is persisted with the chat (`write_root` key): new chats stamp the
 cwd, resumed chats restore theirs (pre-sandbox chats adopt the cwd on their
-next save). On linux, auto-runs are additionally enforced by bubblewrap
+next save). `/root <path>` in chatui moves the root mid-chat (`~` and
+relative paths resolve against the launch dir; persists on save — tell the
+model, there's no system-prompt note, so nothing goes stale and the prompt
+cache survives the change). On linux, auto-runs are additionally enforced by
+bubblewrap
 (`--ro-bind /` + rw-bind root + rw-bind temp — same pattern as drift);
 approved commands run bare so the write can happen, and boxes without
 bwrap (or windows) rely on the static analysis alone. Harness-internal

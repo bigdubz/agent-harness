@@ -86,7 +86,6 @@ def build_tools(memoryless: bool):
             "exists). Call web_search whenever you need up-to-date information. Otherwise answer "
             "directly.\n\n" + read_memory.bootstrap_context()
         )
-    system_content += sandbox.scope_note()
     return tools, system_content
 
 

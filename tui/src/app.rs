@@ -282,7 +282,21 @@ impl App {
         let text = self.composer_text();
         match self.mode {
             ComposerMode::Chat => {
-                if text.trim().is_empty() {
+                let text = self.composer_text();
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    self.clear_composer();
+                    return;
+                }
+                // /root <path>: move the sandbox write root (slash command,
+                // never reaches the model — the status line announces it)
+                if trimmed == "/root"
+                    || (trimmed.starts_with("/root")
+                        && trimmed.as_bytes()[5].is_ascii_whitespace())
+                {
+                    let path = trimmed.strip_prefix("/root").unwrap().trim();
+                    self.backend
+                        .send(serde_json::json!({"cmd": "root", "path": path}));
                     self.clear_composer();
                     return;
                 }

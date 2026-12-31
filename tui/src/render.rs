@@ -706,9 +706,9 @@ fn render_footer(app: &mut App, f: &mut Frame, area: LRect) {
             if app.focus_transcript {
                 "k/j select · enter expand/collapse · +/- all · home/end · tab: composer"
             } else if app.temporary {
-                "enter send · ctrl+g newline · tab: transcript · ctrl+s save · ctrl+c quit"
+                "enter send · ctrl+g newline · tab: transcript · ctrl+s save · /root · ctrl+c quit"
             } else {
-                "enter send · ctrl+g newline · tab: transcript · ctrl+c quit"
+                "enter send · ctrl+g newline · tab: transcript · /root · ctrl+c quit"
             }
         }
     };

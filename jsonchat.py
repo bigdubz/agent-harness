@@ -72,10 +72,12 @@ the ping answers the prompt too — first of {tui, discord} to answer wins
 """
 
 import json
+import os
 import queue
 import sys
 import threading
 import time
+from pathlib import Path
 
 from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
 
@@ -343,6 +345,21 @@ def run(parsed) -> int:
                 cmd = b.cmds.get()
             if cmd.get("cmd") == "quit":
                 break
+            if cmd.get("cmd") == "root":
+                # /root <path> from the tui: move the sandbox write root.
+                # persists with the chat on save; the model learns of it
+                # from the user (no system-prompt note to go stale)
+                path = (cmd.get("path") or "").strip()
+                if not path:
+                    b.emit(type="status", text="usage: /root <path>")
+                    continue
+                p = Path(os.path.expanduser(path))
+                if not p.is_absolute():
+                    p = Path.cwd() / p
+                p = p.resolve()
+                sandbox.set_root(p)
+                b.emit(type="status", text=f"sandbox root -> {p}")
+                continue
             if cmd.get("cmd") == "save":
                 if not temporary:
                     b.emit(type="status",
