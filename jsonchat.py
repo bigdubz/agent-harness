@@ -735,6 +735,10 @@ def _generate(b: Backend, messages, tools, t0: float,
         if usage is not None and getattr(usage, "completion_tokens", None):
             gen_tokens = usage.completion_tokens
 
+        # what finish_context() actually emitted (prompt + gen) — the value
+        # _generate must RETURN so the saved/resumed ctx matches the footer
+        final_used = [None]
+
         if timings:
             # compact: the tui shows this in the footer, so no detail dumps
             pp_tps = timings.get("prompt_per_second")
@@ -749,6 +753,7 @@ def _generate(b: Backend, messages, tools, t0: float,
             if not ctx_total:
                 return
             used = ctx_total + gen_tokens
+            final_used[0] = used
             b.emit(type="context", used=used, total=localhost.CONTEXT_SIZE)
             # (not compacted_once: this turn may have already compacted on
             # overflow — re-baking would clobber the backup with a stubbed
@@ -776,11 +781,11 @@ def _generate(b: Backend, messages, tools, t0: float,
                              "content": "[interrupted the generation]"})
             b.emit(type="user", text="[interrupted the generation]")
             finish_context()
-            return ctx_total
+            return final_used[0] if final_used[0] is not None else ctx_total
 
         if not msg.tool_calls:
             finish_context()
-            return ctx_total
+            return final_used[0] if final_used[0] is not None else ctx_total
 
         # per-call wall times, saved alongside the calls for replay
         amsg = messages[-1]

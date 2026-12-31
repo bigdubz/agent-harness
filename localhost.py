@@ -454,6 +454,11 @@ if __name__ == "__main__":
 
             # total context usage after the model's reply, right before "You: "
             if ctx_total:
+                # count what was just generated, so the printed/saved value
+                # matches what the live counter showed (prompt + gen) — the
+                # prompt-only value used to "lose" the last turn on resume
+                ctx_total += getattr(usage_fb, "completion_tokens", None) or 0
+                last_ctx_total = ctx_total
                 print(dim(f"\n  context: {format_usage(ctx_total)}"))
                 # destructive compaction once the window is (mostly) full
                 # (skipped if this turn already compacted on overflow —
