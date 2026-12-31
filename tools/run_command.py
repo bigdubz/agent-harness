@@ -107,11 +107,12 @@ _REDIR_RE = re.compile(r">>?\s*([^\s;|&]+)")
 
 def _redir_targets(segment: str) -> list:
     """Redirection targets in a segment (`> f`, `>> f`, `&> f`). Duplicates
-    of fd numbers (2>&1, >&2) don't count."""
+    of fd numbers (2>&1, >&2) and /dev/* (bwrap gets a fresh /dev, so
+    /dev/null etc are always writable) don't count."""
     out = []
     for t in _REDIR_RE.findall(segment):
         t = t.strip("'\"")
-        if t.startswith("&") or t.isdigit():
+        if t.startswith("&") or t.isdigit() or t.startswith("/dev/"):
             continue
         out.append(t)
     return out

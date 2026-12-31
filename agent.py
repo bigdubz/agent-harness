@@ -134,7 +134,13 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None,
         ask = ask_user.ask_user
     say = notify if notify is not None else (lambda t: print(f"  [{t}]"))
 
-    args = json.loads(call.function.arguments)
+    try:
+        args = json.loads(call.function.arguments)
+        if not isinstance(args, dict):
+            args = {}
+    except (json.JSONDecodeError, TypeError):
+        return json.dumps({"ok": False,
+                           "error": f"malformed tool arguments: {call.function.arguments!r}"})
 
     if call.function.name == "web_search":
         query = args.get("query", "")
@@ -171,10 +177,20 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None,
 
     elif call.function.name == "update_memory":
         say("updating memory")
+        action = args.get("action")
+        section = args.get("section")
+        if not (isinstance(action, str) and action.strip()
+                and isinstance(section, str) and section.strip()):
+            # the model dropped/mangled a required arg — an error result,
+            # not a dead child (dec 30 crash: KeyError/AttributeError
+            # escaped here and killed the whole chatui backend mid-save)
+            return json.dumps({"ok": False, "error":
+                f"update_memory needs 'action' and 'section' as non-empty "
+                f"strings (got action={action!r}, section={section!r})"})
         try:
             res = memory.update_memory(
-                action=args["action"],
-                section=args["section"],
+                action=action,
+                section=section,
                 target=args.get("target"),
                 content=args.get("content"),
                 create_section=args.get("create_section", True),
