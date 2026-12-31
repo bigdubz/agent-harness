@@ -104,12 +104,27 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if ctrl => return app.request_quit(),
         KeyCode::Char('s') if ctrl && app.temporary => return app.request_save(),
         KeyCode::Char('g') if ctrl => return app.newline(),
-        KeyCode::Tab => return app.toggle_focus(),
+        KeyCode::Tab => {
+            // contextual: cycle the slash palette when it's open,
+            // otherwise toggle transcript/composer focus
+            app.slash_sync();
+            if app.slash_open() {
+                app.slash_cycle();
+            } else {
+                app.toggle_focus();
+            }
+            return;
+        }
         KeyCode::Esc => {
             if app.busy {
                 app.interrupt();
-            } else if app.mode != app::ComposerMode::Chat {
-                app.submit(); // empty confirm/answer
+            } else {
+                app.slash_sync();
+                if app.slash_open() {
+                    app.slash_dismissed = true;
+                } else if app.mode != app::ComposerMode::Chat {
+                    app.submit(); // empty confirm/answer
+                }
             }
             return;
         }

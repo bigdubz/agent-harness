@@ -65,6 +65,7 @@ pub fn draw(app: &mut App, f: &mut Frame) {
     app.view_h = chunks[0].height as usize;
     render_transcript(app, f, chunks[0]);
     render_composer(app, f, chunks[1]);
+    render_slash(app, f, chunks[1]);
     render_footer(app, f, chunks[2]);
 }
 
@@ -681,6 +682,52 @@ fn render_composer(app: &mut App, f: &mut Frame, area: LRect) {
             let x = inner.x + UnicodeWidthStr::width(before.as_str()) as u16;
             f.set_cursor_position(Position::new(x.min(inner.right().saturating_sub(1)), y));
         }
+    }
+}
+
+// --- slash command palette ---
+
+/// Dropdown floating above the composer while a slash word is being
+/// typed. Stateless: everything comes from app.slash_matches(); the
+/// selection rides Enter (complete/run), Tab (cycle), Esc (dismiss).
+fn render_slash(app: &App, f: &mut Frame, composer: LRect) {
+    if !app.slash_open() {
+        return;
+    }
+    let m = app.slash_matches();
+    let n = m.len().min(6);
+    let h = n as u16;
+    if composer.y < h || composer.width < 8 {
+        return; // no room above the composer
+    }
+    let sel = app.slash_sel.min(n - 1);
+    // widest row + 2 padding cols, capped at the composer width
+    let w = m
+        .iter()
+        .take(n)
+        .map(|(name, desc, _)| {
+            UnicodeWidthStr::width(format!("/{name}  {desc}").as_str()) as u16 + 2
+        })
+        .max()
+        .unwrap_or(10)
+        .min(composer.width);
+    let y = composer.y - h;
+    // solid backing so transcript text doesn't bleed through
+    f.render_widget(
+        Block::new().style(Style::default().bg(Color::Black)),
+        LRect::new(0, y, w, h),
+    );
+    for (i, (name, desc, _)) in m.iter().take(n).enumerate() {
+        let row = LRect::new(0, y + i as u16, w, 1);
+        let text = format!(" /{name}  {desc}");
+        // pad to full width so the row style covers every cell
+        let padded = format!("{:<w$}", truncate(&text, w as usize), w = w as usize);
+        let style = if i == sel {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default().add_modifier(Modifier::DIM)
+        };
+        f.render_widget(Paragraph::new(padded).style(style), row);
     }
 }
 

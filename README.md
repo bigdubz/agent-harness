@@ -166,17 +166,29 @@ Keybindings (codex-style):
 
 | key | action |
 |---|---|
-| enter | send |
+| enter | send (or complete/run the selected slash command) |
 | ctrl+g / shift+enter | newline |
 | ctrl+u | clear composer |
-| tab | toggle composer / transcript focus |
+| tab | toggle composer / transcript focus — cycles the slash palette when it's open |
 | ↑ ↓ (transcript) | select item |
 | enter (transcript) | expand / collapse the selected item |
 | + / - (transcript) | expand / collapse all |
 | home / end / pgup / pgdn | scroll |
-| esc | interrupt generation (or submit an empty confirm/answer) |
+| esc | interrupt generation; closes the slash palette when idle |
 | ctrl+c | quit (saves the chat) |
 | mouse wheel | scroll |
+
+### slash commands
+
+typing `/` in the composer opens a suggestion box above it; keep typing to
+filter (`/ro` → `/root`). Tab cycles, enter completes an arg-taking command
+(`/root ` with the cursor ready for the path) or runs an argless one
+immediately, esc dismisses. the box only shows while the first word is
+being typed (no space yet) — after that it's plain text. commands live in
+`tui/src/app.rs`'s `SLASH_COMMANDS` table (name, description, needs_args);
+adding one = a table line + a `cmd` branch in jsonchat.py. current:
+`/root <path>` (move the sandbox write root), `/clear` (clear the
+transcript — display only, the model keeps the history).
 
 Back-to-back calls of the same tool bundle into one group ("ran 5 commands",
 "running a command" while the next streams); expanding a group shows each

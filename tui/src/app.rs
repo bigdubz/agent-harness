@@ -57,6 +57,14 @@ pub enum ComposerMode {
     Ask(u64),
 }
 
+/// The slash-command palette. Adding a command = one line here + a
+/// `cmd` branch in jsonchat.py (the tui sends {"cmd": name, ...}).
+/// (name, description, needs_args)
+pub const SLASH_COMMANDS: &[(&str, &str, bool)] = &[
+    ("root", "move the sandbox write root", true),
+    ("clear", "clear the transcript", false),
+];
+
 pub struct App {
     pub backend: Backend,
     pub items: Vec<Item>,
@@ -94,6 +102,10 @@ pub struct App {
     pub view_w: usize,
     /// frame counter for the spinner animation
     pub tick: u64,
+    /// slash-command palette state (see SLASH_COMMANDS + slash_sync)
+    pub slash_sel: usize,
+    pub slash_dismissed: bool,
+    pub slash_prefix: String,
 }
 
 fn byte_idx(line: &str, cc: usize) -> usize {
@@ -132,6 +144,9 @@ impl App {
             view_h: 0,
             view_w: 80,
             tick: 0,
+            slash_sel: 0,
+            slash_dismissed: false,
+            slash_prefix: String::new(),
         }
     }
 
@@ -282,6 +297,24 @@ impl App {
         let text = self.composer_text();
         match self.mode {
             ComposerMode::Chat => {
+                // slash palette first: Enter on the selection completes an
+                // arg-taking command or runs an argless one
+                self.slash_sync();
+                if self.slash_open() {
+                    let m = self.slash_matches();
+                    let (name, _, needs_args) = m[self.slash_sel.min(m.len() - 1)];
+                    if needs_args {
+                        let filled = format!("/{name} ");
+                        self.lines = vec![filled.clone()];
+                        self.cl = 0;
+                        self.cc = filled.chars().count();
+                        self.slash_prefix = String::new();
+                    } else {
+                        self.slash_run(name);
+                        self.clear_composer();
+                    }
+                    return;
+                }
                 let text = self.composer_text();
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
@@ -331,6 +364,68 @@ impl App {
         self.lines = vec![String::new()];
         self.cl = 0;
         self.cc = 0;
+    }
+
+    // --- slash commands ---
+
+    /// Keep slash_sel/dismissed coherent with the word being typed: any
+    /// change to the first word resets the selection and un-dismisses.
+    pub fn slash_sync(&mut self) {
+        let t = self.composer_text();
+        let word = if t.starts_with('/') {
+            t.to_string()
+        } else {
+            String::new()
+        };
+        if word != self.slash_prefix {
+            self.slash_prefix = word;
+            self.slash_dismissed = false;
+            self.slash_sel = 0;
+        }
+    }
+
+    /// Commands matching the slash word currently being typed. The box
+    /// only exists while the first word is incomplete (no whitespace
+    /// typed yet) and the composer is in Chat mode.
+    pub fn slash_matches(&self) -> Vec<(&'static str, &'static str, bool)> {
+        let t = self.composer_text();
+        if self.mode != ComposerMode::Chat {
+            return Vec::new();
+        }
+        if !t.starts_with('/') || t.chars().any(|c| c.is_whitespace()) {
+            return Vec::new();
+        }
+        let q = t[1..].to_lowercase();
+        SLASH_COMMANDS
+            .iter()
+            .copied()
+            .filter(|(name, _, _)| q.is_empty() || name.starts_with(&q))
+            .collect()
+    }
+
+    pub fn slash_open(&self) -> bool {
+        !self.slash_dismissed && !self.slash_matches().is_empty()
+    }
+
+    pub fn slash_cycle(&mut self) {
+        let n = self.slash_matches().len();
+        if n > 0 {
+            self.slash_sel = (self.slash_sel + 1) % n;
+        }
+    }
+
+    /// Run an argless command. Arg-taking ones are completed into the
+    /// composer by submit() instead.
+    fn slash_run(&mut self, name: &str) {
+        match name {
+            "clear" => {
+                self.items.clear();
+                self.selected = 0;
+                self.scroll = 0;
+                self.follow = true;
+            }
+            _ => {}
+        }
     }
 
     pub fn insert_str(&mut self, s: &str) {
