@@ -710,13 +710,17 @@ impl App {
                 reason,
                 working_dir,
                 timeout,
+                kind,
             } => {
-                let wd = working_dir.unwrap_or_else(|| "current dir".into());
                 let mut banner = command;
                 if !reason.is_empty() {
                     banner.push_str(&format!("  ({reason})"));
                 }
-                banner.push_str(&format!("  [{wd} | {timeout}s]"));
+                if kind != "edit_file" {
+                    let wd = working_dir.unwrap_or_else(|| "current dir".into());
+                    let t = timeout.unwrap_or(30);
+                    banner.push_str(&format!("  [{wd} | {t}s]"));
+                }
                 self.mode = ComposerMode::Confirm(id);
                 self.confirm_info = Some(banner);
                 self.ask_info = None;

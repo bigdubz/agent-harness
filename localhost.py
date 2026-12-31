@@ -10,7 +10,7 @@ import sys
 import threading
 import urllib.request
 
-from tools import read_memory
+from tools import read_memory, sandbox
 from agent import (handle_tool_call, handle_overflow, attach_images,
                    load_chat, save_chat, next_chat_name, next_temp_chat_name)
 from context_view import compact_chat, needs_compaction, COMPACT_AT
@@ -86,6 +86,7 @@ def build_tools(memoryless: bool):
             "exists). Call web_search whenever you need up-to-date information. Otherwise answer "
             "directly.\n\n" + read_memory.bootstrap_context()
         )
+    system_content += sandbox.scope_note()
     return tools, system_content
 
 
@@ -175,6 +176,12 @@ if __name__ == "__main__":
         if not temporary:
             print(dim(f"[new chat '{chat_name}', will be saved on exit]"))
 
+    # sandbox: resumed chats restore their saved write root, everything
+    # else (new chats, legacy chats) writes from the cwd
+    root = sandbox.init_root(chat_name)
+    print(dim(f"[sandbox: writes allowed in {root} "
+              f"(+ {sandbox.temp_root()}); everywhere else is read-only]"))
+
     if memoryless:
         print(dim("[memoryless mode: memory tools disabled]"))
     if parsed.unguarded:
@@ -195,7 +202,7 @@ if __name__ == "__main__":
     if not auto_new:
         loaded = load_chat(chat_name)
         if loaded is not None:
-            saved, last_ctx_total = loaded
+            saved, last_ctx_total, _ = loaded
             messages.extend(saved)
             print(dim(f"[resumed chat '{chat_name}' with {len(saved)} saved messages]"))
             if last_ctx_total is not None:
@@ -468,10 +475,12 @@ if __name__ == "__main__":
                 ans = ""
             if ans in {"y", "yes"}:
                 name = next_temp_chat_name()
-                path = save_chat(name, messages, ctx_total=last_ctx_total)
+                path = save_chat(name, messages, ctx_total=last_ctx_total,
+                                 write_root=sandbox.get_root())
                 print(dim(f"[saved chat '{name}' to {path}]"))
             else:
                 print(dim("\n[temporary chat, not saved]"))
         elif chat_name:
-            path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
+            path = save_chat(chat_name, messages, ctx_total=last_ctx_total,
+                             write_root=sandbox.get_root())
             print(dim(f"\n[saved chat '{chat_name}' to {path}]"))

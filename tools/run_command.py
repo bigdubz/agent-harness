@@ -1,9 +1,12 @@
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+
+from tools import sandbox
 
 SAFE_COMMANDS = {
     "cat", "head", "tail", "grep", "egrep", "fgrep", "sed", "awk", "ls", "pwd",
@@ -88,6 +91,122 @@ def _segment_safe(segment: str) -> bool:
     if name == "find" and any(w in _FIND_EXEC_FLAGS for w in words[1:]):
         return False
     return True
+
+
+# ---- sandbox: write-target analysis ---------------------------------------
+
+# commands whose every non-flag argument is a write target
+_MUTATORS = {"mkdir", "touch", "mv", "cp", "rm", "rmdir", "tee", "ln",
+             "install", "truncate"}
+
+# find flags that make the start paths write targets
+_FIND_WRITE_FLAGS = {"-delete"}
+
+_REDIR_RE = re.compile(r">>?\s*([^\s;|&]+)")
+
+
+def _redir_targets(segment: str) -> list:
+    """Redirection targets in a segment (`> f`, `>> f`, `&> f`). Duplicates
+    of fd numbers (2>&1, >&2) don't count."""
+    out = []
+    for t in _REDIR_RE.findall(segment):
+        t = t.strip("'\"")
+        if t.startswith("&") or t.isdigit():
+            continue
+        out.append(t)
+    return out
+
+
+def _curl_write_targets(segment: str) -> list:
+    """Files curl writes: values of -o/--output/--output-dir (attached or
+    separate). URLs and -O (basename into cwd) are not targets."""
+    words = segment.split()[1:]
+    out = []
+    for i, w in enumerate(words):
+        if w.startswith("--"):
+            key, _, val = w.partition("=")
+            if key in ("--output", "--output-dir"):
+                out.append(val or (words[i + 1] if i + 1 < len(words) else ""))
+        elif w.startswith("-") and len(w) > 1 and "o" in w[1:]:
+            idx = w.index("o", 1)
+            attached = w[idx + 1:]
+            if attached:
+                out.append(attached)
+            elif i + 1 < len(words):
+                out.append(words[i + 1])
+    return [t.strip("'\"") for t in out
+            if t and not t.startswith(("http://", "https://"))]
+
+
+def _writes_by_command(segment: str, name: str) -> bool:
+    """True when the command itself writes to argument-named files:
+    mutators, `sed -i`, `find -delete`, curl with an output flag."""
+    if name in _MUTATORS:
+        return True
+    rest = segment.split()[1:]
+    if name == "sed":
+        return any(w.startswith("-i") and not w.startswith("--") for w in rest)
+    if name == "find":
+        return any(w in _FIND_WRITE_FLAGS for w in rest)
+    if name == "curl":
+        return not _curl_safe(segment)
+    return False
+
+
+def _write_targets(segment: str) -> list:
+    """Every token in a segment that names a file the segment writes:
+    redirection targets + the command's argument write targets."""
+    words = segment.split()
+    name = words[0].rsplit("/", 1)[-1] if words else ""
+    targets = _redir_targets(segment)
+    rest = words[1:]
+    if name in _MUTATORS:
+        targets += [w.strip("'\"") for w in rest if not w.startswith("-")]
+    elif name == "sed":
+        targets += [w.strip("'\"") for w in rest if not w.startswith("-")]
+    elif name == "find":
+        targets += [w.strip("'\"") for w in rest
+                    if not w.startswith(("-", "(", "!", ",")) and w not in ("{}", ";", "\\;")]
+    elif name == "curl":
+        targets += _curl_write_targets(segment)
+    return targets
+
+
+def escapes_root(command: str) -> bool:
+    """True when `command` performs a write that isn't provably inside the
+    sandbox root: an unknown/mutating segment, or a write target outside
+    root + temp. Read-only segments only prompt when their redirections
+    write outside. Without a root set this degenerates to the old
+    `not is_safe` guard, so unsandboxed consumers are unchanged."""
+    if sandbox.get_root() is None:
+        return not is_safe(command)
+    scanned = _scan(command)
+    if scanned is None:
+        return True
+    segments, bodies = scanned
+    for seg in segments:
+        if not seg.strip():
+            continue
+        words = seg.split()
+        if words[0].startswith("$"):
+            return True
+        name = words[0].rsplit("/", 1)[-1]
+        if _writes_by_command(seg, name):
+            # argument writes: auto-run only when every target is in root
+            if any(not sandbox.in_root(t) for t in _write_targets(seg)):
+                return True
+        elif not _segment_safe(seg):
+            # unknown word, mutating git subcommand, ...: no provable
+            # write targets. with bwrap the kernel catches any escape, so
+            # these auto-run (a read-only failure re-prompts in the
+            # dispatch); without it, prompt as before
+            if sandbox.BWRAP is None:
+                return True
+        else:
+            # pure read-only segment; only redirections can write
+            if any(not sandbox.in_root(t) for t in _redir_targets(seg)):
+                return True
+    return any(escapes_root(body) for body in bodies)
 
 
 def _scan(s: str):
@@ -185,16 +304,24 @@ def _scan(s: str):
                 cur.append(c)
                 i += 1
         elif c == ">":
+            # keep the operator in the segment text: the sandbox guard
+            # needs it to find redirection targets (2>&1's "&1" is
+            # filtered out later, not by the scanner)
             if s.startswith(">>", i):
+                cur.append(">>")
                 i += 2
             elif i + 1 < n and s[i + 1] == "&":  # 2>&1, >&2
+                cur.append(">&")
                 i += 2
                 while i < n and s[i].isdigit():
+                    cur.append(s[i])
                     i += 1
             else:
+                cur.append(">")
                 i += 1
         elif c == "&":
             if s.startswith(">&", i):  # &>file, &>2
+                cur.append("&>")
                 i += 2
             elif s.startswith("&&", i):
                 segments.append("".join(cur))

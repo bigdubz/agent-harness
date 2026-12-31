@@ -17,7 +17,10 @@ stdout events (one json object per line, tagged by "type"):
     tool_delta    {text, index}               streamed tool-call args chunk
     tool_note     {text}                      handle_tool_call progress line
     tool_result   {name, text}                tool output
-    confirm       {id, command, reason, working_dir, timeout}  run_command guard
+    confirm       {id, command, reason, working_dir, timeout, kind}
+                                              run_command guard
+                                              (kind: "run_command" or
+                                              "edit_file")
     ask_user      {id, question}              ask_user tool
     progress      {text}                      "progress {pct}%" while the
                                               prompt is processed
@@ -78,6 +81,7 @@ from openai import LengthFinishReasonError, BadRequestError, APIConnectionError
 
 import localhost
 from localhost import client, build_tools
+from tools import sandbox
 from context_view import compact_chat, needs_compaction, COMPACT_AT
 from agent import (handle_tool_call, handle_overflow, load_chat, save_chat,
                    next_chat_name, next_temp_chat_name, serialize_message,
@@ -199,11 +203,12 @@ class Backend:
 
     # --- callbacks handed to handle_tool_call ---
 
-    def confirm(self, command, reason, working_dir, timeout):
+    def confirm(self, command, reason, working_dir, timeout,
+                kind="run_command"):
         cid = self.next_id()
         self.emit(type="confirm", id=cid, command=command, reason=reason,
-                  working_dir=working_dir, timeout=timeout)
-        ping_text = f"[run_command] accept?\n{command}"
+                  working_dir=working_dir, timeout=timeout, kind=kind)
+        ping_text = f"[{kind}] accept?\n{command}"
         if reason:
             ping_text += f"\nreason: {reason}"
         token = ping(ping_text)
@@ -277,6 +282,10 @@ def run(parsed) -> int:
     if auto_new:
         chat_name = next_chat_name()
 
+    # sandbox: resumed chats restore their saved write root, everything
+    # else (new chats, legacy chats) writes from the cwd
+    root = sandbox.init_root(chat_name)
+
     tools, system_content = build_tools(memoryless)
     no_compact = getattr(parsed, "no_budget", False)
     messages = [{"role": "system", "content": system_content}]
@@ -286,6 +295,8 @@ def run(parsed) -> int:
            memoryless=memoryless, auto_new=auto_new,
            ctx_size=localhost.CONTEXT_SIZE)
     unguarded = getattr(parsed, "unguarded", False)
+    b.emit(type="status",
+           text=f"sandbox: writes allowed in {root} (+ {sandbox.temp_root()})")
     if memoryless:
         b.emit(type="status", text="memoryless mode: memory tools disabled")
     if unguarded:
@@ -296,7 +307,7 @@ def run(parsed) -> int:
     if not auto_new:
         loaded = load_chat(chat_name)
         if loaded is not None:
-            saved, last_ctx_total = loaded
+            saved, last_ctx_total, _ = loaded
             messages.extend(saved)
             _, total_raw, shown = history_window(saved)
             if total_raw > RAW_RESPONSE_LIMIT:
@@ -340,7 +351,8 @@ def run(parsed) -> int:
                     if saved_temp is None:
                         saved_temp = next_temp_chat_name()
                     path = save_chat(saved_temp, messages,
-                                     ctx_total=last_ctx_total)
+                                     ctx_total=last_ctx_total,
+                                     write_root=sandbox.get_root())
                     b.emit(type="status",
                            text=f"saved chat '{saved_temp}' to {path}")
                 continue
@@ -367,13 +379,15 @@ def run(parsed) -> int:
             if saved_temp is not None:
                 # keep it fresh: anything said after the last ctrl+s
                 path = save_chat(saved_temp, messages,
-                                 ctx_total=last_ctx_total)
+                                 ctx_total=last_ctx_total,
+                                 write_root=sandbox.get_root())
                 b.emit(type="status",
                        text=f"saved chat '{saved_temp}' to {path}")
             else:
                 b.emit(type="status", text="temporary chat, not saved")
         elif chat_name:
-            path = save_chat(chat_name, messages, ctx_total=last_ctx_total)
+            path = save_chat(chat_name, messages, ctx_total=last_ctx_total,
+                             write_root=sandbox.get_root())
             b.emit(type="status", text=f"saved chat '{chat_name}' to {path}")
         b.emit(type="done")
     return 0

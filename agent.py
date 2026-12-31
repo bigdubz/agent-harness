@@ -6,7 +6,8 @@
 
 The run_command guard and ask_user read stdin by default. Non-CLI consumers
 (e.g. remote-control) pass their own callbacks instead:
-  confirm(command, reason, working_dir, timeout) -> str   (user's answer)
+  confirm(command, reason, working_dir, timeout, kind) -> str   (user's answer;
+      kind is "run_command" or "edit_file")
   ask(question) -> str                                     (user's answer)
 """
 
@@ -18,7 +19,7 @@ import re
 from pathlib import Path
 
 from tools import (update_memory as memory, read_memory, run_command,
-                   files, web, ask_user, send_to)
+                   files, web, ask_user, send_to, sandbox)
 from openai import BadRequestError
 
 
@@ -98,16 +99,18 @@ def _condense_section(md, budget=400):
     return "\n".join(parts)
 
 
-def _stdin_confirm(command, reason, working_dir, timeout) -> str:
-    """Default run_command guard: prompt on stdin, return the answer lowercased."""
-    ping_text = f"[run_command] accept?\n{command}"
+def _stdin_confirm(command, reason, working_dir, timeout, kind="run_command") -> str:
+    """Default guard prompt (run_command writes, edit_file outside the
+    sandbox root): prompt on stdin, return the answer lowercased."""
+    ping_text = f"[{kind}] accept?\n{command}"
     if reason:
         ping_text += f"\nreason: {reason}"
     send_to.ping(ping_text)
-    print(f"\n  [run_command] {command}")
+    print(f"\n  [{kind}] {command}")
     if reason:
         print(f"  reason: {reason}")
-    print(f"  working_dir: {working_dir if working_dir else 'current dir'} | timeout: {timeout}s")
+    if kind == "run_command":
+        print(f"  working_dir: {working_dir if working_dir else 'current dir'} | timeout: {timeout}s")
     try:
         return input("  Accept? [y/n] (or type anything else to reject): ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -195,12 +198,34 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None,
         wd = args.get("working_dir", None)
         timeout = args.get("timeout_seconds", 30)
 
+        # sandbox: outside the write root (an explicit working_dir counts)
+        # or carrying unanalyzable writes -> prompt; auto-runs are bwrap-
+        # enforced on linux; approved commands run bare so they can write
+        needs_prompt = (
+            (wd is not None and not sandbox.in_root(wd))
+            or run_command.escapes_root(cmd)
+        )
+
         if unguarded:
             output = run_command.run_command(cmd, wd, timeout)
             where = f" in {wd}" if wd else ""
             say(f"ran a command: {cmd}{where} with {timeout}s timeout")
-        elif run_command.is_safe(cmd):
-            output = run_command.run_command(cmd, wd, timeout)
+        elif not needs_prompt:
+            output = run_command.run_command(sandbox.wrap_cmd(cmd), wd, timeout)
+            # auto-runs with no provable targets (python, cargo, git
+            # commit, ...) rely on bwrap; a read-only failure means the
+            # command DID want to write outside the root -> ask after all
+            if sandbox.BWRAP is not None and "Read-only file system" in output:
+                answer = confirm(cmd, reason, wd, timeout).strip().lower()
+                if answer in {"y", "yes"}:
+                    output = run_command.run_command(cmd, wd, timeout)
+                else:
+                    note = "" if answer in {"n", "no"} else answer
+                    output += "\n[REJECTED by user] Not retried outside the sandbox."
+                    if note:
+                        output += f" User note: {note}"
+            where = f" in {wd}" if wd else ""
+            say(f"ran a command: {cmd}{where} with {timeout}s timeout")
         else:
             answer = confirm(cmd, reason, wd, timeout).strip().lower()
 
@@ -224,6 +249,18 @@ def handle_tool_call(call, confirm=None, ask=None, notify=None,
         return send_to.send_to(args.get("service"), args.get("message"))
 
     elif call.function.name == "edit_file":
+        path = args.get("path")
+        if not unguarded and not sandbox.in_root(path):
+            answer = confirm(
+                f"{args.get('action')} {path}",
+                f"write outside the sandbox root ({sandbox.get_root()})",
+                None, None, kind="edit_file").strip().lower()
+            if answer not in {"y", "yes"}:
+                note = "" if answer in {"n", "no"} else answer
+                out = "[REJECTED by user] The file was not written."
+                if note:
+                    out += f" User note: {note}"
+                return out
         return files.edit_file(
             args.get("action"),
             args.get("path"),
@@ -245,9 +282,10 @@ def serialize_message(msg) -> dict:
 
 
 def load_chat(name: str):
-    """Return (messages, ctx_total) for chat `name`, or None if it doesn't
-    exist. ctx_total is the context-usage saved with the chat (None for old
-    chats that predate it)."""
+    """Return (messages, ctx_total, write_root) for chat `name`, or None if
+    it doesn't exist. ctx_total is the context-usage saved with the chat
+    (None for old chats that predate it); write_root is the sandbox write
+    root the chat was created in (None for chats predating the sandbox)."""
     path = CHATS_DIR / f"{name}.json"
     if path.exists():
         payload = json.loads(path.read_text())
@@ -255,7 +293,7 @@ def load_chat(name: str):
         # drop saved system messages; the fresh one is added by the caller
         messages = [m for m in saved
                     if not (isinstance(m, dict) and m.get("role") == "system")]
-        return messages, payload.get("ctx_total")
+        return messages, payload.get("ctx_total"), payload.get("write_root")
     return None
 
 
@@ -278,7 +316,8 @@ def next_temp_chat_name() -> str:
     return f"temp_chat_{n:03d}"
 
 
-def save_chat(name: str, messages: list, ctx_total: int | None = None):
+def save_chat(name: str, messages: list, ctx_total: int | None = None,
+              write_root=None):
     CHATS_DIR.mkdir(parents=True, exist_ok=True)
     path = CHATS_DIR / f"{name}.json"
     payload = {
@@ -287,6 +326,18 @@ def save_chat(name: str, messages: list, ctx_total: int | None = None):
     }
     if ctx_total is not None:
         payload["ctx_total"] = ctx_total
+    if write_root is not None:
+        payload["write_root"] = str(write_root)
+    else:
+        # keep an existing write_root rather than dropping the key
+        # (consumers that don't sandbox, e.g. remote-control, save blindly)
+        if path.exists():
+            try:
+                old = json.loads(path.read_text()).get("write_root")
+                if old:
+                    payload["write_root"] = old
+            except (OSError, ValueError):
+                pass
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
     return path
 

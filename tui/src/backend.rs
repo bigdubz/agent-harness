@@ -54,7 +54,11 @@ pub enum Event {
         command: String,
         reason: String,
         working_dir: Option<String>,
-        timeout: u64,
+        #[serde(default)]
+        timeout: Option<u64>,
+        /// "run_command" (default) or "edit_file" (sandbox write prompt)
+        #[serde(default)]
+        kind: String,
     },
     AskUser {
         id: u64,
@@ -131,8 +135,10 @@ impl Backend {
         let python = repo.join(".venv/bin/python");
         let mut cmd = Command::new(python);
         cmd.arg(repo.join("localhost.py"))
-            .arg("--json-events")
-            .current_dir(&repo);
+            .arg("--json-events");
+        // NOTE: no .current_dir(&repo) — the child must inherit the tui's
+        // own cwd, which is the sandbox write root (chatui's launch dir).
+        // imports are safe from any cwd: the script path anchors sys.path
         for a in args {
             cmd.arg(a);
         }

@@ -31,7 +31,7 @@ def main(names: list[str]) -> None:
     for path in files:
         if not path.exists():
             continue
-        messages, _ = load_chat(path.stem)
+        messages, _, _ = load_chat(path.stem)
         if not messages:
             continue
         budget = ContextBudget(chat_name=path.stem)

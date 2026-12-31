@@ -49,6 +49,29 @@ commands (`cat`, `grep`, `ls`, read-only git, ...) run silently; anything
 mutating prompts for confirmation. Writes via `sed -i`/redirection count as
 safe, since `edit_file` writes files without prompting either.
 
+### sandbox (write root)
+
+The directory `chatui`/`localhost` is launched from is the only place the
+agent writes without asking (the "write root"); the temp dir (`/tmp` on
+linux, `%TEMP%` on windows) is always writable. Everything else on disk is
+read-only: reads never prompt, writes outside the root prompt (same y/n +
+discord flow), including `edit_file` outside the root and a `run_command`
+`working_dir` outside it. Mutating commands whose writes all stay inside
+the root (`mkdir build`, `echo x > f`, `sed -i`, `curl -o inroot`, ...)
+auto-run. Commands with no provable targets (`python`, `cargo`,
+`git commit`) also auto-run WHEN bwrap is present — the kernel denies
+escapes, and a "Read-only file system" failure re-prompts (pip install
+& co still get their y/n). Without bwrap (windows) those prompt as before.
+
+The root is persisted with the chat (`write_root` key): new chats stamp the
+cwd, resumed chats restore theirs (pre-sandbox chats adopt the cwd on their
+next save). On linux, auto-runs are additionally enforced by bubblewrap
+(`--ro-bind /` + rw-bind root + rw-bind temp — same pattern as drift);
+approved commands run bare so the write can happen, and boxes without
+bwrap (or windows) rely on the static analysis alone. Harness-internal
+writes (chats/, backups, memory.md) are exempt. `sandbox.py` is the module;
+`run_command.escapes_root()` is the prompt decision.
+
 Every guard/ask prompt (CLI and chatui) also pings your discord, and in
 chatui a plain DM reply to the ping answers the prompt too — y/n/note,
 whichever of {tui, discord} answers first wins. The poll is stateless
@@ -177,8 +200,9 @@ agent.py         tool dispatch, persistence, overflow trimming
 tool_schemas.py  tool JSON schemas
 read_memory.py   memory tool (read)
 update_memory.py memory tool (write)
-run_command.py   shell tool + safe-command guard
+run_command.py   shell tool + safe-command guard + sandbox write analysis
 files.py         edit_file tool
+sandbox.py       write-root sandbox (root persistence, bwrap wrap, scope checks)
 web.py           fetch_source / web_search helpers
 do_search.py     ddgs search script (subprocess of web.py)
 send_to.py       discord DM via REST
