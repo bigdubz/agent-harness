@@ -530,7 +530,7 @@ impl App {
     }
 
     /// The bottommost toggleable item that intersects the current
-    /// viewport — where the tab arrow lands (hana's rule: tab points at
+    /// viewport — where the tab arrow lands (the rule: tab points at
     /// whatever you're looking at, not a remembered selection).
     fn bottom_visible_toggleable(&self) -> Option<usize> {
         let width = self.view_w;

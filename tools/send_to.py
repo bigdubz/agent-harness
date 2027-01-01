@@ -98,7 +98,7 @@ def _discord_send(message: str) -> str:
 
 # --- prompt pings + remote answers -------------------------------------
 # ping() sends the prompt nudge and remembers (dm channel, ping message id);
-# discord_reply(token) then polls the DM history for her replies newer than
+# discord_reply(token) then polls the DM history for replies newer than
 # that ping. Snowflake ids give a clock-skew-free "after the ping" filter.
 
 _prompt_lock = threading.Lock()
@@ -138,8 +138,8 @@ def ping(message: str) -> int:
 
 
 def discord_reply(token: int):
-    """One non-blocking check: her newest DM text since the pinged prompt
-    (anything she sends counts — y/n/notes are all valid guard answers),
+    """One non-blocking check: the newest DM text since the pinged prompt
+    (anything sent counts — y/n/notes are all valid guard answers),
     or None if there's nothing (yet) / discord is unreachable.
     """
     with _prompt_lock:
