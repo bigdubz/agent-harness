@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::wrap::{truncate, wrap_spans};
+use crate::wrap::wrap_spans;
 
 fn heading_style() -> Style {
     Style::default()
@@ -157,7 +157,7 @@ pub fn render(text: &str, width: usize) -> Vec<Line<'static>> {
 
 // --- pipe tables ---
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Align {
     Left,
     Center,
@@ -245,50 +245,79 @@ fn parse_table(
     Some((aligns, header, rows, j))
 }
 
-/// Render one table row: `│ cell │ cell │`, cells truncated to fit.
+/// One cell's content, wrapped to `w` display columns and aligned. Long
+/// cells WRAP inside their column — nothing gets ellipsized inside a table — a row is then as tall as its tallest cell and the shorter
+/// cells pad with blanks in table_row.
+fn cell_lines(cell: &str, w: usize, align: Align, bold: bool) -> Vec<Line<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for sp in inline_spans(cell.trim()) {
+        let mut st = sp.style;
+        if bold {
+            st = st.add_modifier(Modifier::BOLD);
+        }
+        spans.push(Span::styled(sp.content, st));
+    }
+    wrap_spans(spans, w)
+        .into_iter()
+        .map(|l| align_line(l, w, align))
+        .collect()
+}
+
+/// Pad one wrapped line out to `w` columns per the column's alignment.
+fn align_line(mut line: Line<'static>, w: usize, align: Align) -> Line<'static> {
+    let used = spans_width(&line.spans);
+    if used >= w {
+        return line;
+    }
+    let pad = w - used;
+    let (lp, rp) = match align {
+        Align::Left => (0, pad),
+        Align::Right => (pad, 0),
+        Align::Center => (pad / 2, pad - pad / 2),
+    };
+    let mut spans = Vec::with_capacity(line.spans.len() + 2);
+    if lp > 0 {
+        spans.push(Span::raw(" ".repeat(lp)));
+    }
+    spans.append(&mut line.spans);
+    if rp > 0 {
+        spans.push(Span::raw(" ".repeat(rp)));
+    }
+    line.spans = spans;
+    line
+}
+
+/// Render a table row into one Line per SCREEN row (a wrapping cell makes
+/// the row multi-line). `│ cell │ cell │`, cells wrapped not truncated.
 fn table_row(
     cells: &[String],
     widths: &[usize],
     aligns: &[Align],
     dim: Style,
     header: bool,
-) -> Line<'static> {
-    let mut spans = vec![Span::styled("│".to_string(), dim)];
-    for (i, c) in cells.iter().enumerate() {
-        let w = widths[i];
-        spans.push(Span::raw(" "));
-        // only truncate when the DISPLAYED text overflows — measuring the
-        // raw cell would turn `x` (raw width 3, displayed 1) into "…" in a
-        // width-1 column
-        let cell = c.trim();
-        let t = if displayed_width(cell) <= w {
-            cell.to_string()
-        } else {
-            truncate(cell, w)
-        };
-        let pad = w.saturating_sub(UnicodeWidthStr::width(t.as_str()));
-        let (lp, rp) = match aligns[i] {
-            Align::Left => (0, pad),
-            Align::Right => (pad, 0),
-            Align::Center => (pad / 2, pad - pad / 2),
-        };
-        if lp > 0 {
-            spans.push(Span::raw(" ".repeat(lp)));
-        }
-        for sp in inline_spans(&t) {
-            let mut st = sp.style;
-            if header {
-                st = st.add_modifier(Modifier::BOLD);
+) -> Vec<Line<'static>> {
+    let per_cell: Vec<Vec<Line<'static>>> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| cell_lines(c, widths[i], aligns[i], header))
+        .collect();
+    let height = per_cell.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    (0..height)
+        .map(|r| {
+            let mut spans = vec![Span::styled("│".to_string(), dim)];
+            for (i, cl) in per_cell.iter().enumerate() {
+                spans.push(Span::raw(" "));
+                match cl.get(r) {
+                    Some(l) => spans.extend(l.spans.iter().cloned()),
+                    // shorter cell: blank filler of the column's width
+                    None => spans.push(Span::raw(" ".repeat(widths[i]))),
+                }
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled("│".to_string(), dim));
             }
-            spans.push(Span::styled(sp.content, st));
-        }
-        if rp > 0 {
-            spans.push(Span::raw(" ".repeat(rp)));
-        }
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled("│".to_string(), dim));
-    }
-    Line::from(spans)
+            Line::from(spans)
+        })
+        .collect()
 }
 
 /// A horizontal border: `┌───┬───┐` / `├───┼───┤` / `└───┴───┘`.
@@ -307,11 +336,19 @@ fn table_border(l: &str, m: &str, r: &str, widths: &[usize], dim: Style) -> Line
     Line::from(spans)
 }
 
-/// Display width of a cell: inline markup (`code`, **bold**) is parsed
-/// away when rendering, so it must not count toward the column width.
+/// Display width of a cell: inline markup (`code`, **bold**, *italic*) is
+/// parsed away when rendering, so the markers must not count toward the
+/// column width. Measured off inline_spans itself so the width and the
+/// rendering can't drift apart again.
 fn displayed_width(cell: &str) -> usize {
-    let plain = cell.trim().replace('`', "").replace('*', "");
-    UnicodeWidthStr::width(plain.as_str())
+    spans_width(&inline_spans(cell.trim()))
+}
+
+fn spans_width(spans: &[Span<'static>]) -> usize {
+    spans
+        .iter()
+        .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
+        .sum()
 }
 
 fn render_table(
@@ -323,8 +360,8 @@ fn render_table(
     let dim = Style::default().add_modifier(Modifier::DIM);
     let n = aligns.len();
     // desired width per column = widest cell (floored at 1 so empty
-    // columns still render as `│ │`; no fat min-width — hana's eyes
-    // voted for the tight model-style fit)
+    // columns still render as `│ │`; no fat min-width — tight,
+    // model-style fit)
     let mut widths = vec![1usize; n];
     for row in std::iter::once(header as &[String]).chain(rows.iter().map(|r| r.as_slice())) {
         for (i, c) in row.iter().enumerate().take(n) {
@@ -334,8 +371,8 @@ fn render_table(
     // fixed overhead: n+1 borders + 2 padding spaces per column
     let fixed = 3 * n + 1;
     let available = width.saturating_sub(fixed);
-    // too wide: shrink the widest column(s) one col at a time (cells
-    // get truncated with …), never below 1
+    // too wide for the terminal: shrink the widest column(s) one col at a
+    // time, never below 1. cells then WRAP, nothing is dropped
     while widths.iter().sum::<usize>() > available {
         let idx = widths
             .iter()
@@ -351,10 +388,15 @@ fn render_table(
 
     let mut out: Vec<Line<'static>> = Vec::new();
     out.push(table_border("┌", "┬", "┐", &widths, dim));
-    out.push(table_row(header, &widths, aligns, dim, true));
+    out.extend(table_row(header, &widths, aligns, dim, true));
     out.push(table_border("├", "┼", "┤", &widths, dim));
-    for r in rows {
-        out.push(table_row(r, &widths, aligns, dim, false));
+    for (n, r) in rows.iter().enumerate() {
+        // a dim rule between every data row, so a wrapped multi-line row
+        // still reads as one row
+        if n > 0 {
+            out.push(table_border("├", "┼", "┤", &widths, dim));
+        }
+        out.extend(table_row(r, &widths, aligns, dim, false));
     }
     out.push(table_border("└", "┴", "┘", &widths, dim));
     out
@@ -381,8 +423,10 @@ mod tests {
         assert_eq!(out[1], "│ name │ val │");
         assert_eq!(out[2], "├──────┼─────┤");
         assert_eq!(out[3], "│ a    │ 1   │");
-        assert_eq!(out[4], "│ bbb  │ 2   │");
-        assert_eq!(out[5], "└──────┴─────┘");
+        // dim rule between data rows
+        assert_eq!(out[4], "├──────┼─────┤");
+        assert_eq!(out[5], "│ bbb  │ 2   │");
+        assert_eq!(out[6], "└──────┴─────┘");
         let w0 = UnicodeWidthStr::width(out[0].as_str());
         for l in &out {
             if l.is_empty() {
@@ -412,15 +456,91 @@ mod tests {
     }
 
     #[test]
-    fn narrow_terminal_truncates_widest_column() {
+    fn markup_cells_do_not_rag_the_table() {
+        // empty first header cell + bold headers + an italic/code cell:
+        // column widths
+        // and padding are measured on parsed spans, so `**x**` must cost
+        // exactly what it displays. the joints (┬/┼/│) have to line up.
+        let text = concat!(
+            "| | **Exec + script** | **External cheat** |\n",
+            "|---|---|---|\n",
+            "| Where code runs | *Inside* `RobloxPlayerBeta.exe` | Separate process |\n",
+            "| Language | Luau + C++ | C++ / C# |\n",
+        );
+        let out = plain(&render(text, 100));
+        // joints as DISPLAY columns (byte offsets would be skewed by the
+        // 3-byte box chars)
+        let joints = |l: &str| -> Vec<usize> {
+            let mut cols: Vec<usize> = Vec::new();
+            let mut w = 0;
+            for ch in l.chars() {
+                if "│┬┼┴┤┌┐└┘├┤".contains(ch) {
+                    cols.push(w);
+                }
+                w += unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            }
+            cols
+        };
+        let base = joints(&out[0]);
+        for l in &out {
+            if l.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                joints(l),
+                base,
+                "joints drifted in {l:?}\nexpected {:?}",
+                &out[0]
+            );
+        }
+        // and the widths really are the displayed ones, not marker-inflated
+        assert_eq!(out[0], "┌─────────────────┬─────────────────────────────┬──────────────────┐");
+        assert_eq!(
+            out[1],
+            "│                 │ Exec + script               │ External cheat   │"
+        );
+        assert_eq!(
+            out[3],
+            "│ Where code runs │ Inside RobloxPlayerBeta.exe │ Separate process │"
+        );
+    }
+
+    #[test]
+    fn narrow_terminal_wraps_and_shrinks_never_truncates() {
         let text = "| longcol | x |\n| --- | --- |\n| abcdefgh | 1 |\n";
         let out = plain(&render(text, 12));
-        // fixed = 3*2+1 = 7, available = 5 → both columns shrink to 2
+        // fixed = 3*2+1 = 7, available = 5 → both columns shrink to 2,
+        // and the long cells WRAP down the column instead of ellipsizing
         for l in &out {
             assert!(UnicodeWidthStr::width(l.as_str()) <= 12, "{l:?}");
         }
         let joined = out.join("\n");
-        assert!(joined.contains('…'), "widest cell should be ellipsized");
+        assert!(!joined.contains('…'), "nothing should be dropped: {joined}");
+        assert!(joined.contains("abcd"), "{joined}");
+    }
+
+    #[test]
+    fn long_cells_wrap_inside_their_column() {
+        let text = "| id | note |\n| --- | --- |\n| 1 | word one word two word three |\n| 2 | hi |\n";
+        let out = plain(&render(text, 20));
+        // the note column shrinks to 11 (fixed overhead 7, width 20) and
+        // the text wraps to 3 lines; the row grows to 3 screen rows, the
+        // short "2 | hi" cell pads with blanks, and the dim rule still
+        // separates the two rows
+        assert_eq!(out[0], "┌────┬─────────────┐");
+        assert_eq!(out[3], "│ 1  │ word one    │");
+        assert_eq!(out[4], "│    │ word two    │");
+        assert_eq!(out[5], "│    │ word three  │");
+        assert_eq!(out[6], "├────┼─────────────┤");
+        assert_eq!(out[7], "│ 2  │ hi          │");
+        assert_eq!(out[8], "└────┴─────────────┘");
+        let w0 = UnicodeWidthStr::width(out[0].as_str());
+        for l in &out {
+            if l.is_empty() {
+                continue;
+            }
+            assert_eq!(UnicodeWidthStr::width(l.as_str()), w0, "ragged: {l:?}");
+        }
     }
 
     #[test]
@@ -442,9 +562,8 @@ mod tests {
 
     #[test]
     fn tight_columns_match_the_model_render() {
-        // hana's comparison: columns must hug the widest cell exactly
-        // (no min-width padding) — the model's python render is the
-        // reference shape
+        // columns hug the widest cell exactly (no min-width padding) —
+        // the reference shape is the model's plain-text render
         let text = "| i | note                               | x       |\n\
                     |---|------------------------------------|---------|\n\
                     | 1 | hi                                 | 42      |\n\
@@ -459,8 +578,9 @@ mod tests {
             out[1],
             "│ i │ note                                 │ x       │"
         );
+        assert_eq!(out[4], "├───┼──────────────────────────────────────┼─────────┤");
         assert_eq!(
-            out[4],
+            out[5],
             "│ 2 │ a longer note than the others by far │ 7       │"
         );
         // every line the same display width (emoji-safe: widths via unicode_width)
