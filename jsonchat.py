@@ -385,7 +385,8 @@ def run(parsed) -> int:
                                   system_content,
                                   chat_name=chat_name, temporary=temporary,
                                   compact=not no_compact,
-                                  unguarded=unguarded)
+                                  unguarded=unguarded,
+                                  baseline_ctx=last_ctx_total)
             if ctx_total is not None:
                 last_ctx_total = ctx_total
             b.emit(type="turn_end")
@@ -413,7 +414,8 @@ def run(parsed) -> int:
 def _generate(b: Backend, messages, tools, t0: float,
               system_content: str = "",
               chat_name: str | None = None, temporary: bool = False,
-              compact: bool = True, unguarded: bool = False):
+              compact: bool = True, unguarded: bool = False,
+              baseline_ctx: int | None = None):
     """One user turn: stream, run tools, loop until the model replies
     without tool calls (or the user interrupts). `t0` is the turn start
     (monotonic), used for the responses' total-time stamps. Returns the
@@ -766,10 +768,19 @@ def _generate(b: Backend, messages, tools, t0: float,
 
         def finish_context():
             """Emit the final ctx counter, compacting the chat destructively
-            if we're at/over the threshold (backup -> baked-in stubs)."""
-            if not ctx_total:
+            if we're at/over the threshold (backup -> baked-in stubs).
+
+            ctx_total can be None even on a finished turn: strata skips
+            prompt_progress on cached prompts, and an interrupted turn's
+            snapshot often has no usage block. a turn must never be SILENT
+            on the ctx line (the tui footer freezes on the last value), so
+            fall back to the previous turn's ctx — slightly stale (missing
+            this turn's prompt growth) but monotonic, and the next turn's
+            emit corrects it."""
+            base = ctx_total or baseline_ctx
+            if not base:
                 return
-            used = ctx_total + gen_tokens
+            used = base + gen_tokens
             final_used[0] = used
             b.emit(type="context", used=used, total=localhost.CONTEXT_SIZE)
             # (not compacted_once: this turn may have already compacted on

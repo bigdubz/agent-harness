@@ -452,6 +452,11 @@ if __name__ == "__main__":
                 break
 
             # total context usage after the model's reply, right before "You: "
+            # a turn can end with no ctx value (interrupted turn, no usage
+            # block) — fall back to the last known ctx so the line never
+            # goes silent and the footer/save don't freeze on a stale value
+            if not ctx_total:
+                ctx_total = last_ctx_total
             if ctx_total:
                 # count what was just generated, so the printed/saved value
                 # matches what the live counter showed (prompt + gen) — the
