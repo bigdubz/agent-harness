@@ -44,6 +44,14 @@ pub enum ItemKind {
         expanded: bool,
         done: bool,
     },
+    /// Parent block grouping every subtask (Thinking/Tool items) that
+    /// runs between two responses under one collapsible header. The
+    /// children are the flat items that FOLLOW it in `items` — hidden
+    /// while `!expanded`. Collapsed: the header shows the live task
+    /// ("running a command", "thinking…") or, once done, "N steps · Xs".
+    Work {
+        expanded: bool,
+    },
 }
 
 pub struct Item {
@@ -106,6 +114,28 @@ pub struct App {
     pub slash_sel: usize,
     pub slash_dismissed: bool,
     pub slash_prefix: String,
+    /// +/- expand staging: 0 = nothing, 1 = all parents open,
+    /// 2 = parents + every child open. + walks 0→1→2, - walks 2→1→0.
+    pub expand_stage: u8,
+}
+
+/// Index of the LAST subtask child of the Work header at `idx`
+/// (children = the consecutive Thinking/Tool items following it).
+fn last_kid(items: &[Item], idx: usize) -> Option<usize> {
+    let mut end = idx;
+    while end + 1 < items.len()
+        && matches!(
+            items[end + 1].kind,
+            ItemKind::Thinking { .. } | ItemKind::Tool { .. }
+        )
+    {
+        end += 1;
+    }
+    if end > idx {
+        Some(end)
+    } else {
+        None
+    }
 }
 
 fn byte_idx(line: &str, cc: usize) -> usize {
@@ -147,12 +177,35 @@ impl App {
             slash_sel: 0,
             slash_dismissed: false,
             slash_prefix: String::new(),
+            expand_stage: 0,
         }
     }
 
     // --- transcript ---
 
     fn push(&mut self, item: Item) {
+        self.items.push(item);
+        self.clamp_selection();
+    }
+
+    /// Push a subtask block (thinking/tool) under the current Work
+    /// group, creating the group header when the last item isn't part
+    /// of a group yet (i.e. right after a user message / response /
+    /// status line). Children are the items that follow the header in
+    /// the flat `items` list; render + navigation hide them while the
+    /// header is collapsed.
+    fn push_subtask(&mut self, item: Item) {
+        let in_group = matches!(
+            self.items.last().map(|i| &i.kind),
+            Some(ItemKind::Work { .. })
+                | Some(ItemKind::Thinking { .. })
+                | Some(ItemKind::Tool { .. })
+        );
+        if !in_group {
+            self.items.push(Item {
+                kind: ItemKind::Work { expanded: false },
+            });
+        }
         self.items.push(item);
         self.clamp_selection();
     }
@@ -166,9 +219,14 @@ impl App {
     }
 
     /// Items you can actually expand/collapse — k/j navigation and
-    /// enter only make sense on these.
+    /// enter only make sense on these. Children of a collapsed group
+    /// are toggable in kind but hidden; the `hidden` mask filters
+    /// them out of navigation (see render::hidden_mask).
     fn is_toggleable(item: &Item) -> bool {
-        matches!(item.kind, ItemKind::Thinking { .. } | ItemKind::Tool { .. })
+        matches!(
+            item.kind,
+            ItemKind::Work { .. } | ItemKind::Thinking { .. } | ItemKind::Tool { .. }
+        )
     }
 
     /// Move selection to the previous toggleable item (k). When the
@@ -176,9 +234,10 @@ impl App {
     /// arrow stays parked and the view keeps moving (vim-style), with
     /// a 1/2/4/8-line ramp the longer the edge-scroll streak runs.
     pub fn select_prev(&mut self) {
+        let hidden = crate::render::hidden_mask(&self.items);
         if let Some(i) = (0..self.selected)
             .rev()
-            .find(|i| Self::is_toggleable(&self.items[*i]))
+            .find(|i| !hidden[*i] && Self::is_toggleable(&self.items[*i]))
         {
             self.selected = i;
             self.edge_streak = 0;
@@ -192,8 +251,9 @@ impl App {
     /// Move selection to the next toggleable item (j). Mirror of
     /// select_prev: stuck at the bottom → scroll down instead.
     pub fn select_next(&mut self) {
+        let hidden = crate::render::hidden_mask(&self.items);
         if let Some(i) = (self.selected + 1..self.items.len())
-            .find(|i| Self::is_toggleable(&self.items[*i]))
+            .find(|i| !hidden[*i] && Self::is_toggleable(&self.items[*i]))
         {
             self.selected = i;
             self.edge_streak = 0;
@@ -205,21 +265,78 @@ impl App {
     }
 
     pub fn toggle_selected(&mut self) {
-        let Some(item) = self.items.get_mut(self.selected) else {
+        let Some(item) = self.items.get(self.selected) else {
             return;
         };
-        match &mut item.kind {
+        let open_group = matches!(item.kind, ItemKind::Work { expanded: false });
+        match &mut self.items[self.selected].kind {
+            ItemKind::Work { expanded } => *expanded = !*expanded,
             ItemKind::Thinking { expanded, .. } => *expanded = !*expanded,
             ItemKind::Tool { expanded, .. } => *expanded = !*expanded,
             _ => {}
         }
+        // opening a group also expands its LAST subtask (what the
+        // model is doing right now); earlier children keep whatever
+        // state they had
+        if open_group {
+            if let Some(last) = last_kid(&self.items, self.selected) {
+                if let Some(item) = self.items.get_mut(last) {
+                    match &mut item.kind {
+                        ItemKind::Thinking { expanded, .. }
+                        | ItemKind::Tool { expanded, .. } => *expanded = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
+    /// +/- staging (hana's spec): + walks 0→1 (open all group
+    /// headers) →2 (open every child too); - walks the same path
+    /// back down. Pressing past either end is a no-op.
     pub fn expand_all(&mut self, expand: bool) {
-        for item in &mut self.items {
-            match &mut item.kind {
-                ItemKind::Thinking { expanded, .. } => *expanded = expand,
-                ItemKind::Tool { expanded, .. } => *expanded = expand,
+        if expand {
+            match self.expand_stage {
+                0 => {
+                    for item in &mut self.items {
+                        if let ItemKind::Work { expanded } = &mut item.kind {
+                            *expanded = true;
+                        }
+                    }
+                    self.expand_stage = 1;
+                }
+                1 => {
+                    for item in &mut self.items {
+                        match &mut item.kind {
+                            ItemKind::Thinking { expanded, .. }
+                            | ItemKind::Tool { expanded, .. } => *expanded = true,
+                            _ => {}
+                        }
+                    }
+                    self.expand_stage = 2;
+                }
+                _ => {}
+            }
+        } else {
+            match self.expand_stage {
+                2 => {
+                    for item in &mut self.items {
+                        match &mut item.kind {
+                            ItemKind::Thinking { expanded, .. }
+                            | ItemKind::Tool { expanded, .. } => *expanded = false,
+                            _ => {}
+                        }
+                    }
+                    self.expand_stage = 1;
+                }
+                1 => {
+                    for item in &mut self.items {
+                        if let ItemKind::Work { expanded } = &mut item.kind {
+                            *expanded = false;
+                        }
+                    }
+                    self.expand_stage = 0;
+                }
                 _ => {}
             }
         }
@@ -246,13 +363,14 @@ impl App {
     /// Keep the selected item visible after up/down navigation.
     pub fn reveal_selected(&mut self) {
         let width = self.view_w;
+        let hidden = crate::render::hidden_mask(&self.items);
         let mut line = 0usize;
-        for (idx, item) in self.items.iter().enumerate() {
+        for idx in 0..self.items.len() {
             if idx == self.selected {
                 break;
             }
             // item_height already includes the block's pad rows
-            line += crate::render::item_height(item, width);
+            line += crate::render::item_height_at(&self.items, idx, &hidden, width);
         }
         let h = self.view_h.max(1);
         // NOTE: `line` is the selected block's pad-above row; its
@@ -260,7 +378,8 @@ impl App {
         // block's bottom to the viewport bottom (the mirror of the
         // top-pin above) so the marker never lands below the edge;
         // blocks taller than the viewport pin their content top instead.
-        let h_item = crate::render::item_height(&self.items[self.selected], width);
+        let h_item =
+            crate::render::item_height_at(&self.items, self.selected, &hidden, width);
         if line < self.scroll {
             self.scroll = line;
         } else if line + h_item > self.scroll + h {
@@ -535,12 +654,19 @@ impl App {
     fn bottom_visible_toggleable(&self) -> Option<usize> {
         let width = self.view_w;
         let h = self.view_h.max(1);
+        let hidden = crate::render::hidden_mask(&self.items);
         let mut line = 0usize;
         let mut found: Option<usize> = None;
-        for (idx, item) in self.items.iter().enumerate() {
+        for idx in 0..self.items.len() {
+            if hidden[idx] {
+                continue;
+            }
             let top = line;
-            line += crate::render::item_height(item, width);
-            if top < self.scroll + h && line > self.scroll && Self::is_toggleable(item) {
+            line += crate::render::item_height_at(&self.items, idx, &hidden, width);
+            if top < self.scroll + h
+                && line > self.scroll
+                && Self::is_toggleable(&self.items[idx])
+            {
                 found = Some(idx);
             }
         }
@@ -557,15 +683,23 @@ impl App {
             if let Some(i) = self.bottom_visible_toggleable() {
                 self.selected = i;
             }
-            // snap the selection onto a toggleable item if it sits on one
-            if let Some(it) = self.items.get(self.selected) {
-                if !Self::is_toggleable(it) {
-                    let target = (self.selected..self.items.len())
-                        .chain((0..self.selected).rev())
-                        .find(|i| Self::is_toggleable(&self.items[*i]));
-                    if let Some(t) = target {
-                        self.selected = t;
-                    }
+            // snap the selection onto a toggleable item if it sits on
+            // one (or on a child hidden inside a collapsed group)
+            let hidden = crate::render::hidden_mask(&self.items);
+            let snapped = self
+                .items
+                .get(self.selected)
+                .map(|it| hidden.get(self.selected).copied().unwrap_or(false)
+                    || !Self::is_toggleable(it));
+            if snapped == Some(true) {
+                let target = (self.selected..self.items.len())
+                    .chain((0..self.selected).rev())
+                    .find(|i| {
+                        !hidden.get(*i).copied().unwrap_or(false)
+                            && Self::is_toggleable(&self.items[*i])
+                    });
+                if let Some(t) = target {
+                    self.selected = t;
                 }
             }
             self.reveal_selected();
@@ -628,7 +762,7 @@ impl App {
                     }
                 }
                 if !opened {
-                    self.push(Item {
+                    self.push_subtask(Item {
                         kind: ItemKind::Thinking {
                             text,
                             expanded: true,
@@ -713,7 +847,7 @@ impl App {
                     }
                 }
                 if !merged {
-                    self.push(Item {
+                    self.push_subtask(Item {
                         kind: ItemKind::Tool {
                             name,
                             calls: vec![ToolCall {
@@ -755,7 +889,7 @@ impl App {
                     }
                 }
                 if !opened {
-                    self.push(Item {
+                    self.push_subtask(Item {
                         kind: ItemKind::Tool {
                             name: "?".into(),
                             calls: vec![ToolCall {
@@ -797,7 +931,7 @@ impl App {
                     }
                 }
                 if !opened {
-                    self.push(Item {
+                    self.push_subtask(Item {
                         kind: ItemKind::Tool {
                             name,
                             calls: vec![ToolCall {
@@ -884,5 +1018,131 @@ impl App {
             Event::Done => self.done = true,
             Event::Unknown => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> App {
+        App::new(
+            Backend::spawn(&["-t".to_string()]).expect("spawn localhost.py"),
+        )
+    }
+
+    fn kind_name(i: &Item) -> &'static str {
+        match i.kind {
+            ItemKind::Status(_) => "status",
+            ItemKind::User(_) => "user",
+            ItemKind::Assistant { .. } => "assistant",
+            ItemKind::Thinking { .. } => "thinking",
+            ItemKind::Tool { .. } => "tool",
+            ItemKind::Work { .. } => "work",
+        }
+    }
+
+    /// Build: user → think → tool → response → think
+    fn sample_app() -> App {
+        let mut app = test_app();
+        app.apply(Event::User { text: "hi".into() });
+        app.apply(Event::Thinking { text: "hmm".into() });
+        app.apply(Event::Phase { phase: None });
+        app.apply(Event::ToolStart {
+            name: "run_command".into(),
+            index: Some(0),
+        });
+        app.apply(Event::ToolDelta {
+            text: "{}".into(),
+            index: Some(0),
+        });
+        app.apply(Event::ToolResult {
+            name: "run_command".into(),
+            text: "ok".into(),
+        });
+        app.apply(Event::Response { text: "done".into() });
+        app.apply(Event::Thinking { text: "more".into() });
+        // close the live thinking block (phase end) so the fixture
+        // ends in a fully-settled state
+        app.apply(Event::Phase { phase: None });
+        app
+    }
+
+    #[test]
+    fn subtasks_group_under_one_work_header() {
+        let app = sample_app();
+        let names: Vec<_> = app.items.iter().map(kind_name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "user",
+                "work",
+                "thinking",
+                "tool",
+                "assistant",
+                "work",
+                "thinking"
+            ]
+        );
+    }
+
+    #[test]
+    fn collapsed_groups_hide_children() {
+        let app = sample_app();
+        let hidden = crate::render::hidden_mask(&app.items);
+        // both groups start collapsed → all children hidden
+        assert!(hidden[2] && hidden[3] && hidden[6]);
+        // headers + user/assistant always visible
+        assert!(!hidden[0] && !hidden[1] && !hidden[4] && !hidden[5]);
+    }
+
+    #[test]
+    fn opening_a_group_expands_only_its_last_child() {
+        let mut app = sample_app();
+        app.selected = 1;
+        app.toggle_selected();
+        assert!(matches!(app.items[1].kind, ItemKind::Work { expanded: true }));
+        // the tool (last child) opens; the thinking keeps its state
+        assert!(matches!(
+            app.items[3].kind,
+            ItemKind::Tool { expanded: true, .. }
+        ));
+        let hidden = crate::render::hidden_mask(&app.items);
+        assert!(!hidden[2] && !hidden[3]);
+    }
+
+    #[test]
+    fn plus_minus_walks_the_expand_stages() {
+        let mut app = sample_app();
+        app.expand_all(true); // stage 1: parents open, children untouched
+        assert!(matches!(app.items[1].kind, ItemKind::Work { expanded: true }));
+        assert!(matches!(app.items[5].kind, ItemKind::Work { expanded: true }));
+        assert!(matches!(
+            app.items[6].kind,
+            ItemKind::Thinking { expanded: false, .. }
+        ));
+        app.expand_all(true); // stage 2: children open too
+        assert!(matches!(
+            app.items[6].kind,
+            ItemKind::Thinking { expanded: true, .. }
+        ));
+        app.expand_all(false); // back to stage 1
+        assert!(matches!(
+            app.items[6].kind,
+            ItemKind::Thinking { expanded: false, .. }
+        ));
+        assert!(matches!(app.items[5].kind, ItemKind::Work { expanded: true }));
+        app.expand_all(false); // stage 0
+        assert!(matches!(app.items[5].kind, ItemKind::Work { expanded: false }));
+    }
+
+    #[test]
+    fn navigation_skips_hidden_children() {
+        let mut app = sample_app();
+        app.selected = 0;
+        app.select_next(); // user → first group header
+        assert_eq!(app.selected, 1);
+        app.select_next(); // collapsed children skipped → second header
+        assert_eq!(app.selected, 5);
     }
 }

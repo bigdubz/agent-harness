@@ -244,12 +244,11 @@ fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<
                     }
                 }
             }
-            // not parseable (or empty args): raw fallback
+            // not parseable (e.g. mid-stream partial json): raw
+            // fallback, full text — no truncation, wrap_spans keeps
+            // newlines as hard breaks (hana: show everything)
             _ => lines.extend(wrap_spans(
-                vec![Span::styled(
-                    format!("  {}", truncate(&c.args.replace('\n', " "), 500)),
-                    d,
-                )],
+                vec![Span::styled(format!("  {}", c.args), d)],
                 width,
             )),
         }
@@ -275,15 +274,58 @@ fn call_detail(c: &ToolCall, running: bool, width: usize, d: Style) -> Vec<Line<
     lines
 }
 
+/// Subtask children of the Work header at `idx`: the consecutive
+/// Thinking/Tool items that follow it in the flat list (whether or
+/// not they're currently hidden — the header's summary counts them).
+pub fn kids_of<'a>(items: &'a [Item], idx: usize) -> &'a [Item] {
+    let mut end = idx + 1;
+    while end < items.len()
+        && matches!(
+            items[end].kind,
+            ItemKind::Thinking { .. } | ItemKind::Tool { .. }
+        )
+    {
+        end += 1;
+    }
+    &items[(idx + 1).min(end)..end]
+}
+
+/// Per-item visibility: a Thinking/Tool child is hidden while its
+/// parent Work group is collapsed. Everything else is visible.
+pub fn hidden_mask(items: &[Item]) -> Vec<bool> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut hidden = false;
+    for it in items {
+        match &it.kind {
+            ItemKind::Work { expanded } => {
+                hidden = !*expanded;
+                out.push(false);
+            }
+            ItemKind::Thinking { .. } | ItemKind::Tool { .. } => out.push(hidden),
+            _ => {
+                hidden = false;
+                out.push(false);
+            }
+        }
+    }
+    out
+}
+
 /// Render one item's lines (no selection marker, no separator).
-/// Non-response items (thinking, tool calls, status) are indented one
-/// tab (4 spaces — ratatui doesn't expand real tabs). Responses are the
-/// model's reply and the user's own messages; those stay flush left.
-pub fn item_lines(item: &Item, width: usize) -> Vec<Line<'static>> {
+/// Indentation ladder: responses/user messages flush left, the group
+/// header one level (4), its subtask children two levels (8); status
+/// lines keep the old single level. `tick` drives the work-group
+/// ellipses animation while a group is live.
+pub fn item_lines(item: &Item, kids: &[Item], width: usize, tick: u64) -> Vec<Line<'static>> {
     let response = matches!(item.kind, ItemKind::User(_) | ItemKind::Assistant { .. });
-    let indent = if response { "" } else { "    " };
+    let indent = match item.kind {
+        ItemKind::Work { .. } => "    ",
+        ItemKind::Thinking { .. } | ItemKind::Tool { .. } => "        ",
+        _ if response => "",
+        _ => "    ",
+    };
     let inner_w = width.saturating_sub(UnicodeWidthStr::width(indent));
-    let mut lines = item_body(item, inner_w);
+    let mut lines = item_body(item, kids, inner_w, tick);
     if !indent.is_empty() {
         for l in lines.iter_mut() {
             let mut spans = vec![Span::raw(indent.to_string())];
@@ -294,7 +336,7 @@ pub fn item_lines(item: &Item, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
+fn item_body(item: &Item, kids: &[Item], width: usize, tick: u64) -> Vec<Line<'static>> {
     let d = Style::default().add_modifier(Modifier::DIM);
     match &item.kind {
         ItemKind::Status(t) => wrap_spans(vec![Span::styled(format!("[{t}]"), d)], width),
@@ -480,13 +522,90 @@ fn item_body(item: &Item, width: usize) -> Vec<Line<'static>> {
                 lines
             }
         }
+        ItemKind::Work { .. } => {
+            // the group header: live → the current task with an
+            // ellipses animation before the dot; done → "N steps · Xs"
+            let live = kids.iter().any(|k| match &k.kind {
+                ItemKind::Thinking { done, .. } => !*done,
+                ItemKind::Tool { done, .. } => !*done,
+                _ => false,
+            });
+            let mut spans = vec![];
+            if live {
+                let frame = SPINNER_FRAMES[(tick % SPINNER_FRAMES.len() as u64) as usize];
+                spans.push(Span::styled(format!("{frame} "), d));
+            }
+            // fixed rgb, not Color::Green: theme palettes (noctalia)
+            // remap ANSI green to blue-ish, and bold made it read as
+            // another response marker. light-ish gray, theme-proof
+            spans.push(Span::styled(
+                "● ",
+                Style::default().fg(Color::Rgb(150, 150, 150)),
+            ));
+            if live {
+                // the current subtask is always the last one
+                let label = kids.last().map(|k| match &k.kind {
+                    ItemKind::Thinking { .. } => "thinking…".to_string(),
+                    ItemKind::Tool { name, calls, .. } => {
+                        let open = calls
+                            .iter()
+                            .filter(|c| c.result.is_none() && !c.closed)
+                            .count();
+                        bundle_labels(name, open.max(1)).1.to_string()
+                    }
+                    _ => "working…".to_string(),
+                });
+                spans.push(Span::styled(
+                    label.unwrap_or_else(|| "working…".into()),
+                    d.add_modifier(Modifier::ITALIC),
+                ));
+            } else {
+                let steps = kids.len();
+                let secs: f64 = kids
+                    .iter()
+                    .map(|k| match &k.kind {
+                        ItemKind::Thinking { elapsed, .. } => elapsed.unwrap_or(0.0),
+                        ItemKind::Tool { calls, .. } => {
+                            calls.iter().filter_map(|c| c.elapsed).sum::<f64>()
+                        }
+                        _ => 0.0,
+                    })
+                    .sum();
+                // dim, not bold: an indented group summary must not
+                // out-shout the actual response text above it
+                spans.push(Span::styled(
+                    format!(
+                        "{} {}",
+                        steps,
+                        if steps == 1 { "step" } else { "steps" }
+                    ),
+                    d,
+                ));
+                if secs > 0.0 {
+                    spans.push(Span::styled(
+                        format!(" · {}", fmt_duration(secs)),
+                        Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC),
+                    ));
+                }
+            }
+            vec![Line::from(spans)]
+        }
     }
 }
 
 /// Height of one item including its pad rows (one above + one below —
-/// must match render_transcript or reveal_selected drifts a line per item).
-pub fn item_height(item: &Item, width: usize) -> usize {
-    item_lines(item, width).len() + 2
+/// must match render_transcript or reveal_selected drifts a line per
+/// item). Hidden children (collapsed group) occupy zero rows.
+pub fn item_height_at(items: &[Item], idx: usize, hidden: &[bool], width: usize) -> usize {
+    if hidden.get(idx).copied().unwrap_or(false) {
+        return 0;
+    }
+    let kids: &[Item] = if matches!(items[idx].kind, ItemKind::Work { .. }) {
+        kids_of(items, idx)
+    } else {
+        &[]
+    };
+    item_lines(&items[idx], kids, width, 0).len() + 2
 }
 
 fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
@@ -494,9 +613,23 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
     // never overflow and get re-wrapped by the Paragraph
     let width = area.width.saturating_sub(2).max(1) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    // children of a collapsed group render nothing; the zebra parity
+    // follows VISIBLE items so the stripes stay alternating
+    let hidden = hidden_mask(&app.items);
+    let mut vis = 0usize;
     for (idx, item) in app.items.iter().enumerate() {
+        if hidden[idx] {
+            continue;
+        }
         let sel = app.focus_transcript && idx == app.selected;
-        let mut item_line_set = item_lines(item, width);
+        let kids: &[Item] =
+            if matches!(item.kind, ItemKind::Work { .. }) {
+                kids_of(&app.items, idx)
+            } else {
+                &[]
+            };
+        let mut item_line_set = item_lines(item, kids, width, app.tick);
+        vis += 1;
         // the marker column is reserved on EVERY line so continuation /
         // wrapped lines stay aligned with the item's first line
         for (i, l) in item_line_set.iter_mut().enumerate() {
@@ -525,7 +658,7 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
         // stacked, so spacing is uniform and no row is "shared" between
         // blocks — per-block padding is what made it look even.
         let area_w = area.width as usize;
-        let tinted = idx % 2 == 0;
+        let tinted = vis % 2 == 1;
         let bg = Style::default().bg(Color::Rgb(22, 22, 30));
         let pad = || {
             if tinted {
