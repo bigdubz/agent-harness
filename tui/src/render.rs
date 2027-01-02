@@ -616,7 +616,6 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
     // children of a collapsed group render nothing; the zebra parity
     // follows VISIBLE items so the stripes stay alternating
     let hidden = hidden_mask(&app.items);
-    let mut vis = 0usize;
     for (idx, item) in app.items.iter().enumerate() {
         if hidden[idx] {
             continue;
@@ -629,7 +628,6 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
                 &[]
             };
         let mut item_line_set = item_lines(item, kids, width, app.tick);
-        vis += 1;
         // the marker column is reserved on EVERY line so continuation /
         // wrapped lines stay aligned with the item's first line
         for (i, l) in item_line_set.iter_mut().enumerate() {
@@ -650,34 +648,32 @@ fn render_transcript(app: &mut App, f: &mut Frame, area: LRect) {
         if item_line_set.is_empty() {
             item_line_set.push(Line::raw(""));
         }
-        // zebra striping: every other item gets a barely-there bg tint,
-        // padded to full width so the band reaches the right edge. each
-        // block centers its text: the block owns one pad row above and
-        // below its content (tinted for tinted blocks, plain for plain
-        // ones). the gap between two blocks is just their two pads
-        // stacked, so spacing is uniform and no row is "shared" between
-        // blocks — per-block padding is what made it look even.
+        // role washes (chat-app style, zebra retired): user messages
+        // get a deep teal band, responses a deep plum one, and the
+        // agent's own work (group headers, subtask children, status
+        // lines) a neutral graphite — every block is tinted, so the
+        // speakers and the machinery read apart at a glance. each
+        // block still owns one pad row above and below its content;
+        // the gap between blocks is just their two pads stacked.
         let area_w = area.width as usize;
-        let tinted = vis % 2 == 1;
-        let bg = Style::default().bg(Color::Rgb(22, 22, 30));
-        let pad = || {
-            if tinted {
-                Line::styled(" ".repeat(area_w), bg)
-            } else {
-                Line::raw("")
-            }
+        let bg = match item.kind {
+            // warm vs cool: the two speaker washes sit on opposite
+            // sides of the temperature wheel, which reads at a glance
+            // where two cool hues (the old teal/plum) did not
+            ItemKind::User(_) => Style::default().bg(Color::Rgb(30, 24, 19)),
+            ItemKind::Assistant { .. } => Style::default().bg(Color::Rgb(19, 22, 33)),
+            _ => Style::default().bg(Color::Rgb(24, 24, 27)),
         };
-        if tinted {
-            for l in item_line_set.iter_mut() {
-                l.style = bg;
-                let w: usize = l
-                    .spans
-                    .iter()
-                    .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
-                    .sum();
-                if w < area_w {
-                    l.spans.push(Span::raw(" ".repeat(area_w - w)));
-                }
+        let pad = || Line::styled(" ".repeat(area_w), bg);
+        for l in item_line_set.iter_mut() {
+            l.style = bg;
+            let w: usize = l
+                .spans
+                .iter()
+                .map(|sp| UnicodeWidthStr::width(sp.content.as_ref()))
+                .sum();
+            if w < area_w {
+                l.spans.push(Span::raw(" ".repeat(area_w - w)));
             }
         }
         lines.push(pad());
